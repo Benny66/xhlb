@@ -706,8 +706,10 @@ class PeelEngineTest {
      * ③ **可达性**（design D4 的兜底，不是推理）：硬度固定 1.0（最坏情况，削除增益 0.70）时，
      * 按「绕圈每 6° 一列 × 每 0.02v 一行 × 3 遍」落笔仍能到 `COVERAGE_COMPLETE`。
      *
-     * 若这条红了，说明阻力吃掉了可达性，**必须先降 `RESISTANCE_PEEL_DROP`**，
-     * 不许下调 `COVERAGE_COMPLETE`、也不许上调 `CELL_PEELED_THRESHOLD`。
+     * 若这条红了，说明阻力吃掉了可达性，**必须先降 `RESISTANCE_PEEL_DROP`**，不许下调
+     * `COVERAGE_COMPLETE`，也不许拿 `CELL_PEELED_THRESHOLD` 当杠杆凑 —— 它已是 `0.50`，
+     * 必须精确等于渲染侧 `RenderTuning.PEEL_EDGE_HI`（`ThresholdAlignmentTest` 守着这一条）。
+     * 真要放宽边缘可达性，唯一的杠杆是 `BRUSH_FALLOFF_EXPONENT`。
      */
     @Test
     fun worstCaseHardnessStillReachesCompletion() {

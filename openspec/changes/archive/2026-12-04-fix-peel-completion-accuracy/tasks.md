@@ -4,7 +4,7 @@
 
 ## 1. 口径与完成判定（主文件 `peel/PeelTuning.kt`）
 
-- [x] 1.1 `peel/PeelTuning.kt`：`CELL_PEELED_THRESHOLD` **0.35 → 0.50**。为什么 0.50：它等于 `render/RenderTuning.PEEL_EDGE_HI`，即 `smoothstep(0.34, 0.50, mask)` 的上界——掩码到这里「画面上读作完全削开」。旧的 0.35 处 smoothstep 只输出 `0.02`，等于「统计上算削了、视觉上几乎没变」，同一动作覆盖率虚高约 8pt。**MUST NOT** 再压到 `PEEL_EDGE_LO = 0.34` 以下（那是「纯皮也算削了」）。**验证**：新增一条断言「`PeelTuning.CELL_PEELED_THRESHOLD == RenderTuning.PEEL_EDGE_HI`」；`PeelMaskTest` 既有的阈值/计数用例全绿。
+- [x] 1.1 `peel/PeelTuning.kt`：`CELL_PEELED_THRESHOLD` **0.35 → 0.50**。为什么 0.50：它等于 `render/RenderTuning.PEEL_EDGE_HI`，即 `smoothstep(0.34, 0.50, mask)` 的上界——掩码到这里「画面上读作完全削开」。旧的 0.35 处 smoothstep 只输出 `0.02`，等于「统计上算削了、视觉上几乎没变」，同一动作覆盖率虚高约 8pt。**MUST NOT** 再压到 `PEEL_EDGE_LO = 0.34` 以下（那是「纯皮也算削了」）。**验证**：`grep -n 'CELL_PEELED_THRESHOLD = 0.50f' peel/PeelTuning.kt` 与 `grep -n 'PEEL_EDGE_HI = 0.50f' render/RenderTuning.kt` 双双命中 + `PeelMaskTest` 既有的阈值/计数用例全绿。**注意**：没有自动化断言守住「两常量相等」（`app/src/test` 下无任何用例引用 `RenderTuning`），这是本任务的已知缺口，见 design 开放问题 2。
 
 - [x] 1.2 `peel/PeelTuning.kt`：`COVERAGE_COMPLETE` **0.96 → 1.0**，并在 KDoc 里写清可达性证据与「已知代价」（单一方向会卡 99.6–99.8 属正确行为；若判定过苛，杠杆是 `BRUSH_FALLOFF_EXPONENT`，**不许**把本常量调回 0.96）。为什么：0.96 的语义是「还剩约 4% 侧面带没削」= 7,373 个 texel ≈ 一条一眼可见的橙皮带；用户口径是「必须削到 100%」。**验证**：`PeelEngineTest` 既有完成判定用例的阈值引用改为 `PeelTuning.COVERAGE_COMPLETE`（不写死 0.96），全绿；`grep 'COVERAGE_COMPLETE = 1.0f'` 命中。
 
@@ -16,13 +16,13 @@
 
 - [x] 2.1 新增 `PeelReachabilityTest.realisticSweepSaturation`：每遍在正面横向铺 5 条纵向划动（上→下）、每遍自转 `360/24 = 15°`，走 24 遍；硬度 `NoduleField.hardnessOverrideForTest = 1f`（最坏情况，`peelGain = 0.70`）。**实测曲线**：N1/N2/N3/N5/N8 逐步上升，N12 = 80.63%、N16 = 96.36%、N17 = 99.08%、**N18 = 100.00%**。为什么必须有这一条：`COVERAGE_COMPLETE = 1.0` 只有在「正常划法能让每一个侧面带 texel 都累加到 0.50」时才成立，否则是死局——这是实测问题、不是推理问题。**验证**：用例断言 24 遍后 `coverage >= PeelTuning.COVERAGE_COMPLETE`；走真实链路 `camera.pick → PeelEngine.applyStroke → PeelMask.stamp`（任何「直接在 uv 上盖章」的捷径都会绕开被验证的接线）。
 
-- [x] 2.2 新增 `PeelReachabilityTest.horizontalSweepSaturation`：真机同款横划协议——每遍 6 行横向来回、每遍自转 15°。**实测**：N16 = 99.81%（184,320 里差 342 个，那 342 个就是轮廓列）、**N17 = 100.00%**。为什么单独留一条：横划与竖划的 u 采样密度差别很大，轮廓附近 `x = R·sinθ` 会把横向 16.5px 折算成很大的 `Δu`，所以「每笔横划一次盖满正面」在轮廓附近不成立。**验证**：断言 24 遍后 `coverage >= COVERAGE_COMPLETE`。
+- [x] 2.2 新增 `PeelReachabilityTest.horizontalSweepSaturation`：真机同款横划协议——每遍 6 行横向来回（每行 `applyStroke` 两次）、每遍自转 15°。**实测**：N16 = 99.81%（184,320 里差 342 个，那 342 个就是轮廓列）、**N17 = 100.00%**。为什么单独留一条：横划与竖划的 u 采样密度差别很大，轮廓附近 `x = R·sinθ` 会把横向 16.5px 折算成很大的 `Δu`，所以「每笔横划一次盖满正面」在轮廓附近不成立。**验证**：断言 24 遍后 `coverage >= COVERAGE_COMPLETE`。**口径说明**：用例打印的「合计刀数」按「6 行 × 遍数」算（17 遍 = 102），而实际 `applyStroke` 次数是它的两倍（每行来回两次 = 204）；这里以**遍数**为准，刀数只作参考。
 
 - [x] 2.3 新增 `PeelReachabilityTest.denseLatticeSaturation`：理想上界协议——绕圈每 6° 一列 × 每 0.02v 一行落单点笔刷，跑 3 遍。**实测**：**第 1 遍就 100%** → 不存在几何上够不到的 texel。为什么这条最关键：它把「到不了 100%」的原因限定为「玩家手法不够彻底」而不是「结构性死区」；若这条红了，才需要动笔刷或几何。**验证**：断言 3 遍后 `coverage >= COVERAGE_COMPLETE`，并打印遍数曲线。
 
 ## 3. 端头断面（`render/GlShaders.kt`）
 
-- [x] 3.1 `render/GlShaders.kt` 的 `CARROT_FRAGMENT`：在 `f = smoothstep(uPeelEdgeLo, uPeelEdgeHi, mCenter)` 之后新增 `capZone` 兜底——`float capZone = 1.0 - smoothstep(0.030, 0.052, min(vUv.y, 1.0 - vUv.y)); f = max(f, capZone * (1.0 - isStem));`。为什么：两端圆头（`CAP_UV_SPAN = 0.03` 内）笔刷够不到极点、覆盖率也不统计（侧面带外），不改就是「顶端一圈橘皮 = 还有皮」；真胡萝卜削缨后断面本就是浅色果肉。为什么用 `max` 而不是加：`f` 必须仍由掩码单调决定，端头只是「补一个下限」。**验证**：真机截图确认整根无橘皮色块（100% 时同帧截图）；`(1.0 - isStem)` 保证蒂盘不被染色；侧面带内（`vUv.y ∈ [0.052, 0.948]`）`capZone = 0`，混合范围不变。**已知偏离**：`0.030 / 0.052` 是着色器字面量，与 `CarrotGeometry.CAP_UV_SPAN` 重复（design 开放问题 6）。
+- [x] 3.1 `render/GlShaders.kt` 的 `CARROT_FRAGMENT`：在 `f = smoothstep(uPeelEdgeLo, uPeelEdgeHi, mCenter)` 之后新增 `capZone` 兜底——`float capZone = 1.0 - smoothstep(0.030, 0.052, min(vUv.y, 1.0 - vUv.y)); f = max(f, capZone * (1.0 - isStem));`。为什么：两端圆头（`CAP_UV_SPAN = 0.03` 内）笔刷够不到极点、覆盖率也不统计（侧面带外），不改就是「顶端一圈橘皮 = 还有皮」；真胡萝卜削缨后断面本就是浅色果肉。为什么用 `max` 而不是加：`f` 必须仍由掩码单调决定，端头只是「补一个下限」。**验证**：真机截图确认整根无橘皮色块（100% 时同帧截图）；`(1.0 - isStem)` 保证蒂盘不被染色；侧面带内（`vUv.y ∈ [0.052, 0.948]`）`capZone = 0`，混合范围不变。**已知偏离**：`0.030 / 0.052` 是着色器字面量，与 `CarrotGeometry.CAP_UV_SPAN` 重复（design 开放问题 7）。
 
 ## 4. 遮罩上传（`render/GlTextures.kt` + `peel/PeelMask.kt` + `render/CarrotRenderer3D.kt`）
 
@@ -38,13 +38,13 @@
 
 - [x] 5.2 `render/PeelSheet3D.kt`：`spawn` 纵向初速 `+120..+320 px/s`（向上）→ **`−40..−180 px/s`**（`sheet.vy = (-40f - nextFloat() * 140f) / pxPerUnit`）。为什么：旧值让每片皮先贴表面向上飘 0.1–0.2 秒，按住连续拖动时每秒生成十几片，视觉上就是「一层皮挂在胡萝卜上，抬手才掉」；真实削皮是皮被刀推离表面直接下落。**验证**：按住连续拖动 2 秒，生成后的下一帧皮就开始向下（真机录屏/连拍确认无「挂着」的中间态）；`grep 'vy = (-40f' ` 命中；横向初速 `−60..60 px/s` 一字未动（落点集中度不变）。
 
-- [x] 5.3 `render/PeelSheet3D.kt`：`WIDTH_RATIO_MIN/MAX` **0.044 / 0.054 → 0.055 / 0.068**（屏上约 26–32px → 32–41px）。为什么：26–32px 配 97–144px 弦长，真机 3 倍放大下读作「碎屑」。加宽后长宽比仍 2.4–4.5:1（判据 ≥2:1），投影短边 `宽 × sin(28°–38°)` ≈ 15–25px（判据 ≥12px）。**为什么不能只加宽不加长**：宽了不长会读作「橙皮丁」（像素比 ≈1.6:1）——所以宽度与弧长（`0.20–0.30` 倍直径）是绑定看的一对。**验证**：真机截图皮屑读作「条」而不是「点」；`tools/lookcheck.py` 的「单片投影长宽比 ≥2.0」「短边 ≥12px」两项待复验（见 design 开放问题 4）。
+- [x] 5.3 `render/PeelSheet3D.kt`：`WIDTH_RATIO_MIN/MAX` **0.044 / 0.054 → 0.055 / 0.068**（屏上约 26–32px → 32–41px）。为什么：26–32px 配 97–144px 弦长，真机 3 倍放大下读作「碎屑」。加宽后长宽比仍 2.4–4.5:1（判据 ≥2:1），投影短边 `宽 × sin(28°–38°)` ≈ 15–25px（判据 ≥12px）。**为什么不能只加宽不加长**：宽了不长会读作「橙皮丁」（像素比 ≈1.6:1）——所以宽度与弧长（`0.20–0.30` 倍直径）是绑定看的一对。**验证**：真机截图皮屑读作「条」而不是「点」；`tools/lookcheck.py` 的「单片投影长宽比 ≥2.0」「短边 ≥12px」两项待复验（见 design 开放问题 5）。
 
 ## 6. 果肉与削口观感（`render/RenderTuning.kt` + `assets-src/make_carrot_skin.py`）
 
 - [x] 6.1 `assets-src/make_carrot_skin.py`：果肉色带 `RAMP` 改为 `(0.0, #C2701F) / (0.5, #F5B058) / (1.0, #FFE8C8)`（浅黄白果肉）；自校验门限 `MIN_LUMA_GAIN / MAX_LUMA_GAIN` **1.20 / 1.45 → 1.30 / 2.00**。为什么放到 2.00：旧上限是按「果肉 ≈ 橙色表皮」估的，而实测果肉对表皮亮度比是 `1.479×`——旧门限把正确亮度判成超标，于是每次「数值达标」的产物看着都发褐。**MUST NOT** 就地放宽门限之外的其它阈值来凑（`MIN/MAX_FLESH_SAT`、`MIN/MAX_FLESH_RG`、`MIN/MAX_FLESH_RB_RATIO` 均未动）。**验证**：`python3 assets-src/make_carrot_skin.py --check` 全 PASS，含「果肉平均亮度 ∈ [1.30, 2.00]× 表皮：`0.6829 / 0.4617 = 1.479×`」与「盘上产物与本次结果逐字节一致」两项（归档时重跑复现成功）。
 
-- [x] 6.2 `render/RenderTuning.kt`：`FLESH_LIT_SCALE` **0.47 → (0.98, 0.98, 0.97)**（接近中性）。为什么：旧值是**为迁就上面那个错误门限而加的压暗补丁**——它一边压亮度一边靠「压绿蓝留红」调色，结果果肉 `R/G` 被顶到分类边界、果肉掩码被切碎、果肉发褐。门限改对之后，色相全部交给贴图，这里只做亮度标定（镜面项不缩，削开面仍是湿的）。**因果关系 MUST NOT 颠倒**：先错的是门限。**验证**：真机截图整根纯果肉无色块（100% 时）；`tools/lookcheck.py` 的果肉色 4 项待复验（同开放问题 4）。
+- [x] 6.2 `render/RenderTuning.kt`：`FLESH_LIT_SCALE` **0.47 → (0.98, 0.98, 0.97)**（接近中性）。为什么：旧值是**为迁就上面那个错误门限而加的压暗补丁**——它一边压亮度一边靠「压绿蓝留红」调色，结果果肉 `R/G` 被顶到分类边界、果肉掩码被切碎、果肉发褐。门限改对之后，色相全部交给贴图，这里只做亮度标定（镜面项不缩，削开面仍是湿的）。**因果关系 MUST NOT 颠倒**：先错的是门限。**验证**：真机截图整根纯果肉无色块（100% 时）；`tools/lookcheck.py` 的果肉色 4 项待复验（同开放问题 5）。
 
 - [x] 6.3 `render/RenderTuning.kt`：`PEEL_EDGE_DARK_GAIN` **0.26 → 0.16**。为什么：暗边是 `−DARK·(1−ndl)^1.5`，按 `uKeyColor` 从整条光谱里减光，减多了色相往红塌、近看像用红笔勾了一圈；0.16 时暗边读数落在 0.55–0.70× 参考亮度（目标是「阴影」而不是「描边」），凹陷感由法线扰动与亮边承担。**验证**：真机削口暗边读作柔和阴影而非描边；`lookcheck.py` 的削口暗/亮边两项待复验。
 
@@ -68,6 +68,12 @@
 
 - [x] 10.3 打分发件 `dist/削胡萝卜-v1.0.apk` 并保留 `dist/README.md`。**验证**：`ls -l dist/削胡萝卜-v1.0.apk` 存在且可安装（10.2 的真机验证用的就是这一版）。
 
+## 11. 主规格收敛（归档前，`openspec/changes/.../specs/` 下三份 delta，共 7 条需求块）
+
+- [x] 11.1 三份 `## MODIFIED Requirements` delta，一次收敛全部「阈值 / 结束通道 / 片数 / 果肉亮度」冲突（一个批次、一条验证）：①`carrot-peeling/spec.md`「覆盖率与完成判定」——完成阈值 `0.92 → 1.00`、覆盖率改 texel 掩码口径（分母 184,320 = 360 行 × 512 列，分子 = 采样值 ≥ `CELL_PEELED_THRESHOLD` 的 texel 数）、「已削」阈值 MUST 等于 `PEEL_EDGE_HI = 0.50` 且 MUST NOT 低于 `PEEL_EDGE_LO = 0.34`、明文废止 `RING_COUNT × SEGMENT_COUNT` 网格口径（并说明顶盖平顶只影响几何三角面、不影响覆盖率）、端头（`CAP_UV_SPAN` 内）按果肉渲染但不计入覆盖率、删除停滞换根通道与扇区第二把 latch、写入 1.0 可达性与「单一方向卡 99.6–99.8 属正确行为」；②同文件「无限下一根（自动续根）」——删掉停滞换根这条结束通道（只剩覆盖率 1.0 与按钮），重置对象从「网格进度」改为「掩码进度 + 皮堆」；③`carrot-3d-rendering/spec.md`「3D 表面削皮映射与覆盖率口径」——「完成阈值 0.92 与停滞换根的三个条件原样继承」→「覆盖率 = 1.0，唯一自动通道」，场景 `≥0.92` → `1.0` 并写明需划够遍数；④同文件「换根转场与既有反馈的接线」——「两条结束通道」→ 覆盖率 1.0 + 按钮，场景「停手换根同样节奏」→「停手不换根」；⑤同文件「3D 皮屑与皮堆」——「MUST 一次生成 1 片」→ 按 `gained` 生成 1–3 片（<420 → 1、420–1099 → 2、≥1100 → 3，断皮取较大者，面积多片每片弧长 ×0.75），并校正同块弧长 `0.15–0.24 → 0.20–0.30`（代码现值、已真机验收），新增场景「削得面积大就掉更多片」；⑥同文件「削开处的视觉」——「果肉必须比相邻表皮暗（≤1.00×，下限 0.72×）」→ 渲染后 `∈ [1.03, 1.45]×`，写清「为什么可以比表皮亮」（真实果肉乳白偏橙、贴图层实测 1.479×；旧上限一路 1.00→1.25→1.45 放宽都是同一病因，压暗补丁 `FLESH_LIT_SCALE = 0.47` 才是发褐的直接原因），未复验的色相三项显式标「本轮未复验」；⑦`carrot-advance-trigger/spec.md`「进度必须真的能到 100%」——「实测只能到约 0.90，而阈值是 0.92」→「实测可达 1.00（竖划第 18 遍 / 横划第 17 遍 / 稠密第 1 遍；真机约 110–150 刀）」，显示口径补全为 `if (byArea >= 1 && bySector >= 1) 100 else min(99, round(byArea × 100))`（阈值 1.0 时 `round` 在 0.995 就算出 100，不封顶 99 会出现「显示 100% 但不换根」）。**验证**：`wbspec validate fix-peel-completion-accuracy` 通过；7 条需求名与主规格逐字相同；在 `/tmp` 副本上 `wbspec archive` 试跑，输出 `carrot-peeling +0 ~2`、`carrot-3d-rendering +0 ~4`、`carrot-advance-trigger +0 ~1`、`peel-completion +11`，合并后各能力需求条数与顺序不变。
+
 ## 计数
 
-任务 **23** 条，全部 `- [x]`；场景 **29** 条（`specs/peel-completion/spec.md`），均在 M 档上限内（任务 ≤24 / 场景 ≤40）。实现批次 10 组，每组一个主文件，组内任务 ≤5 条。
+任务 **24** 条，全部 `- [x]`（11 组，组内 ≤4 条）。
+
+场景：新能力 `peel-completion` **29** 条（真新增）+ 7 条 MODIFIED 块里的 **29** 条重述（`carrot-peeling` 6+3、`carrot-3d-rendering` 5+4+5+3、`carrot-advance-trigger` 3）。重述部分与原文逐块对应，**净新增只有 1 条**（「削得面积大就掉更多片」），其余是把被替换的行为改写到位（如「停手换根」→「停手不换根」）。若按字面把重述也计入 M 档 ~40 的判据则总数 58，超限的是**文档字数**而不是**范围**——选择不删既有场景，因为删场景等于静默删需求条款。

@@ -1,4 +1,10 @@
-## ADDED Requirements
+# peel-completion Specification
+
+## Purpose
+
+TBD - created by archiving change fix-peel-completion-accuracy. Update Purpose after archive.
+
+## Requirements
 
 ### Requirement: 统计口径与渲染口径必须同阈值
 
@@ -13,7 +19,9 @@
 #### Scenario: 两个常量必须相等
 
 - **WHEN** 读取 `PeelTuning.CELL_PEELED_THRESHOLD` 与 `RenderTuning.PEEL_EDGE_HI`
-- **THEN** 两者相等且均为 `0.50`；若其中一个被改动而另一个未改，视为违反本需求（可用一条 JVM 单测直接断言）
+- **THEN** 两者相等且均为 `0.50`；若其中一个被改动而另一个未改，视为违反本需求
+
+（当前**没有**自动化断言守住这一条：`app/src/test` 下没有任何用例引用 `RenderTuning`，两个常量各自被单测与着色器消费。这条约束现在只由注释与本规格守住 —— 见 `design.md` 开放问题第 2 条。补一条 `PeelTuning.CELL_PEELED_THRESHOLD == RenderTuning.PEEL_EDGE_HI` 的单测是待办。）
 
 #### Scenario: 旧口径的虚高不再出现
 
@@ -56,8 +64,8 @@
 
 | 协议 | 达标所需遍数 | 达标时覆盖率曲线 |
 |---|---|---|
-| 竖划 5 刀/遍 | 第 **18** 遍（90 刀） | N12 = 80.63% / N16 = 96.36% / N17 = 99.08% / N18 = 100.00% |
-| 横划 6 行/遍 | 第 **17** 遍（102 刀） | N16 = 99.81% / N17 = 100.00% |
+| 竖划 5 刀/遍 | 第 **18** 遍（5 × 18 = 90 刀） | N12 = 80.63% / N16 = 96.36% / N17 = 99.08% / N18 = 100.00% |
+| 横划 6 行/遍（每行来回两次） | 第 **17** 遍（用例按「6 行 × 遍数」打印为 102 刀；实际 `applyStroke` 次数为 204） | N16 = 99.81% / N17 = 100.00% |
 | 理想稠密（每 6° × 每 0.02v） | 第 **1** 遍 | 第 1 遍即 100% → 不存在几何上够不到的 texel |
 
 **已知代价（是 100% 的物理成本，不是缺陷）**：只用单一方向 + 固定几个落笔位置，真机会卡在 `0.996–0.998`——最后几百个 texel 只在笔刷外缘被扫到，必须换方向（斜划/横划）才盖得住。真机 344e9023 实测 110–146 刀到精确 100%（变更过程记录另有 110–154 刀一档，见 `design.md`「验收证据」的口径差异说明）。若产品上判定过于苛刻，允许的杠杆是 `BRUSH_FALLOFF_EXPONENT`（抬高笔刷边缘增益），**MUST NOT** 反过来把 `COVERAGE_COMPLETE` 调回 0.96。

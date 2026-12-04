@@ -13,8 +13,12 @@ import kotlin.math.sqrt
  *
  * 1. **主体**按 [CarrotGeometry.profile] revolve——**与 `CarrotCamera` 的射线求交共用同一份
  *    `profile` 与 [CarrotGeometry.bendOffset]**，禁止各写一套（D4.1）。
- * 2. **顶端圆肩**：[TOP_CAP_RINGS] 圈，`radius = r(0)·cos(a)`、`y = +L/2 + 0.20·sin(a)`
- *    （`r(0) = SHOULDER_PROFILE = 0.80`、帽高 `TOP_CAP_HEIGHT_RATIO = 0.20`，都不写死数值）。
+ * 2. **顶端平顶 + 圆肩**：[TOP_CAP_RINGS] 圈，
+ *    `radius = r(0)·(TOP_FLAT_RATIO + (1 − TOP_FLAT_RATIO)·cos(a))`、`y = +L/2 + 0.20·sin(a)`
+ *    （`r(0) = SHOULDER_PROFILE = 0.80`、帽高 `TOP_CAP_HEIGHT_RATIO = 0.20`、
+ *    平顶比例 `TOP_FLAT_RATIO = 0.45`，都不写死数值）。极点半径 = `0.45·r(0) = 0.36`（**不是 0**），
+ *    且极点**与首环同高**（`a = 75°` 处的 `top + capH·sin(75°)`）—— 顶面因此是一块平盘，
+ *    而不是球冠 `r0·cos(a)`。
  * 3. **末端超椭圆钝口**：[TIP_CAP_RINGS] 圈，`radius = r(1)·(1 − s^3.5)^0.5`、
  *    `y = −L/2 − 0.32·s`，`s = k/TIP_CAP_RINGS`。钝口高度 = 末端半径 0.32，指数见
  *    [PeelTuning.TIP_CAP_EXPONENT]。**上一轮这里是「与端点半径等高的半球」**，它在最后一个
