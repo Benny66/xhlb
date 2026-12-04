@@ -1,0 +1,17 @@
+context:
+  language: Kotlin 2.0.21
+  framework: Android 原生（Activity + 自定义 View + Canvas 2D 绘制）；不使用 Jetpack Compose，不使用 appcompat / Material 组件库
+  compileSdk: 35
+  minSdk: 24
+  targetSdk: 35
+  buildToolsVersion: "36.0.0"
+  gradle: "8.13"
+  agp: "8.7.3"
+  jdk: "/Applications/Android Studio.app/Contents/jbr/Contents/Home (JBR 21.0.10)"
+  androidSdk: "/Users/bennywen/Library/Android/sdk"
+  repositories: "maven.aliyun.com 镜像（google / public / gradle-plugin）+ google() + mavenCentral()"
+  buildCommand: 'JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ANDROID_HOME="$HOME/Library/Android/sdk" ./gradlew assembleDebug'
+  testCommand: 'JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ANDROID_HOME="$HOME/Library/Android/sdk" ./gradlew testDebugUnitTest'
+  installCommand: 'JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ANDROID_HOME="$HOME/Library/Android/sdk" ./gradlew installDebug && adb shell am start -n com.carrot.peeler/.MainActivity'
+  device: "小米 22081212C（Android 15 / API 35，adb 已连接，振动器可用）"
+  notes: "本机离线缓存已有 AGP 8.7.3 / Kotlin 2.0.21 / Gradle 8.13，构建 44 秒内可出 APK；不依赖本地音频素材，音效由代码合成"

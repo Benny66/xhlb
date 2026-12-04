@@ -1,0 +1,24 @@
+# Gradle / Android 构建产物
+.gradle/
+build/
+app/build/
+.kotlin/
+local.properties
+*.iml
+.idea/
+captures/
+
+# macOS
+.DS_Store
+
+# 签名与产物（dist/ 里的分享 APK 例外）
+*.apk
+*.aab
+*.jks
+*.keystore
+!dist/*.apk
+
+# 编辑器 / 临时备份
+*.bak
+*.orig
+*.swp

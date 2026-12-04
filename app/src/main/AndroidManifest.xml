@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 唯一的权限：震动反馈。刻意不含 INTERNET -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- 渲染后端是原生 GLES 3.0（D1）：没有 ES3 的设备装不上，比装上去黑屏好 -->
+    <uses-feature android:glEsVersion="0x00030000" android:required="true" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="削胡萝卜"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.CarrotPeeler">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:screenOrientation="portrait">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>
