@@ -22,3 +22,6 @@ captures/
 *.bak
 *.orig
 *.swp
+
+# 工作区数据（本地，不入库）
+.workbuddy/
