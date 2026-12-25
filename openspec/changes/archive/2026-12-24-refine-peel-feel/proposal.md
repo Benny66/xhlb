@@ -62,13 +62,13 @@
 
 **不改动的文件（MUST NOT 触碰）**
 
-- 削皮口径的六个既有常量：`COVERAGE_COMPLETE = 0.96`、`CELL_PEELED_THRESHOLD = 0.35`、`BRUSH_RADIUS_THETA_DEG = 20`、`BRUSH_RADIUS_V_RATIO = 0.114`、`BRUSH_STRENGTH = 0.55`、`STROKE_STEP_DP = 6`；渲染侧 `RenderTuning.PEEL_EDGE_LO = 0.34` / `PEEL_EDGE_HI = 0.50`
+- 削皮口径的六个既有常量：`COVERAGE_COMPLETE = 1.0`、`CELL_PEELED_THRESHOLD = 0.50`（两者由 `fix-peel-completion-accuracy` 收敛，本变更不得回退到 0.96 / 0.35，见 design D0）、`BRUSH_RADIUS_THETA_DEG = 20`、`BRUSH_RADIUS_V_RATIO = 0.114`、`BRUSH_STRENGTH = 0.55`、`STROKE_STEP_DP = 6`；渲染侧 `RenderTuning.PEEL_EDGE_LO = 0.34` / `PEEL_EDGE_HI = 0.50`
 - 形体与材质常量（`SHOULDER_*` / `MIN_PROFILE` / `TIP_CAP_EXPONENT` / `LENGTH_TO_DIAMETER` / `TOP_CAP_HEIGHT_RATIO` / `SURFACE_RELIEF_MIN|MAX` / `BEND_RATIO`）与 `RenderTuning` 全部光照/材质参数
 - 自转 `OMEGA_IDLE_DEG_PER_SEC = 20` / `SPIN_FOLLOW_*`、换根三段时长、`peel/CarrotCamera.kt`、`peel/CarrotPose.kt`、`peel/CarrotGeometry.kt`、贴图派生脚本 `assets-src/`
 - `.codebuddy/skills/openspec-*`、`openspec/changes/archive/**`
 
 **风险面**
 
-- 笔刷外缘变缓会抬高覆盖率上涨速度（完成时间从 28s 可能缩到 24–27s）。这是**设计内**的联动，但必须留在 24–32s 区间内，否则退回指数 1.5 或提高 `RESISTANCE_PEEL_DROP`，**不许**为此下调 `COVERAGE_COMPLETE` 或上调 `CELL_PEELED_THRESHOLD`。
+- 笔刷外缘变缓会抬高覆盖率上涨速度。这是**设计内**的联动，但必须留在守卫区间内（100% 完成口径下：完成协议 40–160 刀到 100%、固定横划 45 秒内到 0.96，见 design D0），否则退回指数 1.5 或提高 `RESISTANCE_PEEL_DROP`，**不许**为此下调 `COVERAGE_COMPLETE`、上调 `CELL_PEELED_THRESHOLD` 或放宽爬升判据。
 - 结节会在轮廓上引入 4 个局部凸起（≤1.2% 半径 ≈3.5px，屏上约 111×91px 的椭圆核），必须重新跑 `tools/lookcheck.py` 确认「长径比 / 4%–99% 宽度表 / 表面多尺度对比」九项仍全 PASS。
 - 震动分档依赖 `VibrationEffect` 的 amplitude 通道，部分 ROM（含 MIUI 省电模式）会把它压成固定强度；此时三档退化为「时长不同」，须在验收记录里写明实测结果，不得当作缺陷改需求。

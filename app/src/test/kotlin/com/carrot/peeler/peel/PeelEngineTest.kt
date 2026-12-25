@@ -40,6 +40,9 @@ class PeelEngineTest {
     private val deviceDensity = 2.75f
 
     private val camera = CarrotCamera(viewportWidth.toInt(), viewportHeight.toInt())
+
+    /** 探针笔画长度（px）：见 `stampAtFrontPoint` 的说明。 */
+    private val PROBE_PX = 0.5f
     private val pose = CarrotPose()
 
     private val bandTexels = PeelMask.BAND_TEXEL_COUNT
@@ -180,10 +183,13 @@ class PeelEngineTest {
     @Test
     fun fastSwipeHasNoGap() {
         val engine = newEngine()
-        // 跨屏宽 40% 的单次 applyStroke（相当于一次极快滑动的一帧位移）
-        val fromX = viewportWidth * 0.3f
-        val toX = viewportWidth * 0.7f
-        val py = ringExtent(pose, 0.5f)[2]
+        // 单次 applyStroke 横跨整个正面弧（从左侧轮廓到右侧轮廓，内缩 3px）——相当于一次极快滑动的一帧位移。
+        // 新资产在 v=0.5 处半径 0.839 ≈ 123px 半宽（旧程序化网格更瘦、相机更近时 0.3–0.7 屏宽恰好覆盖整弧）；
+        // 用轮廓定界，断言仍然逐像素核对「路径上的每一处都被削到」。
+        val extent = ringExtent(pose, 0.5f)
+        val fromX = extent[0] + 3f
+        val toX = extent[1] - 3f
+        val py = extent[2]
         engine.applyStroke(camera, pose, fromX, py, toX, py)
 
         // 1) 路径经过的每一处都必须有削除量（逐像素核对，比补点步长更细）
@@ -749,7 +755,9 @@ class PeelEngineTest {
     private fun stamptAtBodyPoint(engine: PeelEngine, spun: CarrotPose, v: Float) {
         val point = CarrotGeometry.surfacePoint(v, 90f)
         val screen = camera.project(spun, point.x, point.y, point.z)
-        engine.applyStroke(camera, spun, screen[0], screen[1], screen[0] + 3f, screen[1])
+        // 笔画探针只挪 0.5px（`applyStroke` 忽略零长度段）：新资产尾尖 `v=0.99` 半径仅 0.069 ≈ 10px，
+        // 探针若偏 3px（≈30% 半径）会把落点推到轮廓外/绕到另一侧，制造「网格探针漏洞」而不是真不可达。
+        engine.applyStroke(camera, spun, screen[0], screen[1], screen[0] + PROBE_PX, screen[1])
     }
 
     // ------------------------------------------ 断皮不罚（refine-peel-feel 2.3 / design D5）

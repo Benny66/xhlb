@@ -9,28 +9,33 @@
 # ⑦b 「静音+关震动」下再跑一遍固定协议 → ⑧ 采 gfxinfo → ⑨ `tools/feelcheck.py` 判据汇总。
 # 全过退出码 0，任一项不过退出码 1 并打印 `FAIL <判据> 实测=… 期望=…`。
 #
-# ============================ 固定协议（钉死，不许改一处） ============================
+# ============================ 完成协议（100% 口径，钉死不许改） ============================
+#
+# **口径（2026-12-24 重定标，design D0）**：`fix-peel-completion-accuracy` 把完成阈值
+# `COVERAGE_COMPLETE` 收敛到 1.0 后，单一方向的 6 行横划永远到不了 100%：真机实测
+# 180 条后最高只到 0.990–0.991（最后约 1% 的 texel 在轮廓列，横划单方向够不到，
+# 属 `peel-completion` 写明的「单一方向卡 99.x% 是正确行为」）。所以完成改用已验收的
+# 混合协议（同 `tools/peel-100pct-device.sh`）：
+#
+#   COMPLETE_XS=(400 480 560 640 720 800)   每轮 6 刀竖划（y 470 ↔ 2240，DUR=230，按轮次奇偶换向）
+#   4 刀斜划（380,520 ↔ 880,2180 的两条对角线，正反各两刀）—— 每轮共 10 刀
+#   每轮再补一遍双向横划（integrate-blender-carrot：新柱身宽仅 ~410px，竖/斜划只覆盖正面中段，
+#   不靠横划补边要 210 刀；横划自第 1 轮起补，y = 1000..2270 步长 150、左右各一刀）
+#   停手条件 = 日志里出现 `advance=`（= coverage 首次 1.0）；最多 COMPLETE_MAX=280 刀
+#
+#   真机 344e9023 三次实测（2026-12-24）：**64 / 64 / 102 刀、32 / 32 / 48 秒**
+#   （刀数随自转相位波动 → 判据区间 40–160 刀）。
+#
+# ------------------------- 固定横划爬升回归（6 行稀疏划动，钉死不许改） -------------------------
 #
 #   ROWS=6      一遍 = 6 条横向划动，y 均匀落在 620..2020
-#   LEN=470px   每条划动水平长度（x 400 → 870；胡萝卜轮廓约 314..906，两端各留 ~86px 不蹭轮廓）
-#   DUR=150ms   每条划动的 duration ≈ 3.1 px/ms —— **高于软处断皮阈值 2.6**，所以会断皮
-#   GAP=1000ms  相邻两条划动之间的停顿（spec 的「6 行稀疏划动」就是这套节奏）
+#   LEN=470px   每条划动水平长度（x 400 → 870）
+#   DUR=150ms   每条划动的 duration ≈ 3.1 px/ms（高于软处断皮阈值 2.6）
+#   GAP=1000ms  相邻两条划动之间的停顿
 #   X0=400      划动起点 x
-#
-#   **停手条件 = 日志里出现 `advance=`（换根真的发生了），不是「轮询到 coverage ≥0.96」。**
-#   后者是上一版的停手条件，实测它永远停不下来：覆盖率到 0.96 的那一帧引擎立刻自动换根、
-#   把 coverage 清零，下一次轮询读到的已经是 0.000，于是循环继续削第二根。真机实测
-#   48 条 / 71.1s、`complete.log` 里两处 `0.96x → 0.000`、`COVERAGE_COMPLETE` 5 次 ——
-#   **量的是两根**。改成按 `advance=` 停手，并按日志时间戳把「第几条划动达标」切出来：
-#   实测一根 **21 条 / 首笔→达标 26.3s**（spec 区间 20–28 遍 / 24–32s）。
-#
-# ------------------------------ 真人节奏协议（协议无关性交叉校验） ------------------------------
-#
-#   GAP=200ms：同一套 ROWS/LEN/DUR，只把相邻划动的停顿从 1.0s 缩到 0.2s（「真人不会划一条等一秒」）。
-#   两次实测各一遍：条数 **26 / 26 / 26**（GAP=200）对 **21 / 21**（GAP=1000），都在 20–28。
-#   两条协议只差「相邻划动之间转过多少度」（20°/s ×1.0s = 20° vs ×0.2s = 4°），
-#   所以**条数必须同量纲**；耗时只对固定协议判（spec 的 24–32s 是绑在固定协议上的），
-#   真人节奏那一趟的耗时只打印作参考。
+#   跑 CLIMB_PASSES=8 遍（48 条）。判据不是「完成」（100% 口径下它到不了），而是
+#   **首笔 → coverage 首次 ≥0.96 ≤45 秒**（实测 35.9 秒）：这是「笔刷外缘放缓
+#   （指数 1.2）没有把削皮加速到失真」的爬升守卫（design D8）。
 #
 # ========================== 慢划 / 快划 / 结节区（同样是常量） ==========================
 #
@@ -54,15 +59,21 @@ ACT=$PKG/.MainActivity
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${OUT:-/tmp/feelcheck}"
 
+# integrate-blender-carrot（D10 复核）：协议结构/时长/刀数全不动，只把**屏幕几何**按新资产重标：
+# 新橙色柱身占 y≈940..2290、最粗宽 ~410px（x≈405..815）；旧坐标 620..2020 / x 400..800 有一半
+# 划在缨叶/轮廓外，导致 fast 只断 1 次、完成协议 230 刀才到 100%。
 ROWS=6
-LEN=470
+LEN=400
 DUR=150
-GAP_CANON=1000
-GAP_REAL=200
-X0=400
-ROW_Y_FROM=620
-ROW_Y_TO=2020
-MAX_SWIPES=42
+X0=410
+ROW_Y_FROM=1090
+ROW_Y_TO=2140
+# 细尾（尾段屏宽 ~28px，中心 x≈620）只有 x≈606..634 的竖划能摸到：相邻 3 条竖划在细尾上
+# 分别落在 u 的不同弧段，配合自转把尾尖盖满；否则只靠 620 一条每轮只涂 40°，要 196 刀才到 100%。
+COMPLETE_XS=(440 510 608 620 632 650 720 790)
+COMPLETE_DUR=230
+COMPLETE_MAX=280
+CLIMB_PASSES=8
 SLOW_DUR=900
 FAST_DUR=120
 NODULE_J=(9 37 60 82)
@@ -159,86 +170,143 @@ $ADB -s "$DEVICE" logcat -c
 adb_shell am start -n $ACT > /dev/null
 sleep 4
 
-# ---------------------------------------------------------------- ③ 固定协议
-# 跑一趟固定协议，**按 `advance=` 停手**，条数/耗时按日志时间戳切分（见脚本头的证据）。
-# 产出 <prefix>.log（-v epoch，判据要按时间戳归属划动）与 <prefix>.meta。
-#
-# **每过一遍就把日志追加出来**：logcat 的环形缓冲在「`input swipe` 连发」这种负载下
-# 会在大约 13 秒内滚掉（实测：一趟 42 条的日志只剩尾部 27 行，`advance=` 那一行正好被滚掉，
-# 于是判据既看不到换根、也数不出条数）。所以不攒到最后再 dump，而是每遍追加、末尾去重。
-run_protocol() { # $1=GAP(ms)  $2=产出前缀
-  local gap=$1 prefix=$2
-  local gapsec
-  gapsec=$(python3 -c "print('%.3f' % ($gap / 1000.0))")
+# ---------------------------------------------------------------- ③ 完成协议（100% 口径）
+# 产出 <prefix>.log（-v epoch）与 <prefix>.meta（SWIPES / ISSUED / COMPLETE_S / COVERAGE_MAX）。
+# **每轮把日志追加出来**：logcat 环形缓冲在 input swipe 连发下十几秒就滚掉，攒到最后再 dump 会丢。
+fresh_start() {
   adb_shell am force-stop $PKG
+  # 清环形缓冲：不清的话下一段的日志会把上一段（已完成、coverage=1.0）的尾巴带进来，
+  # 实测 climb 段就因此把「首笔→0.96」算成了 -43 秒（拿到的是上一段的 1.000）。
   $ADB -s "$DEVICE" logcat -c
   adb_shell am start -n $ACT > /dev/null
   sleep 4
+}
+
+run_complete_protocol() { # $1=产出前缀
+  local prefix=$1
+  fresh_start
   : > "$OUT/$prefix.log"
-  local -a EP
-  local n=0 y step i
-  step=$(( (ROW_Y_TO - ROW_Y_FROM) / (ROWS - 1) ))
-  while (( n < MAX_SWIPES )); do
-    y=$ROW_Y_FROM
-    for i in {1..$ROWS}; do
-      # 划动前在设备上取一次时钟：判据靠它把「第几条」与日志里的 `advance=` 对上
+  local -a EP dx
+  local n=0 round=0 x y seg pair
+  while (( n < COMPLETE_MAX )); do
+    round=$((round + 1))
+    for x in $COMPLETE_XS; do
       EP+=("$($ADB -s "$DEVICE" shell 'date +%s%3N' | tr -d '\r')")
-      adb_shell input swipe $X0 $y $((X0 + LEN)) $y $DUR
+      if (( round % 2 == 0 )); then
+        adb_shell input swipe $x 2250 $x 1010 $COMPLETE_DUR
+      else
+        adb_shell input swipe $x 1010 $x 2250 $COMPLETE_DUR
+      fi
       n=$((n + 1))
-      sleep $gapsec
-      y=$((y + step))
     done
+    for seg in "470 1060 750 2220" "750 1060 470 2220" "470 2220 750 1060" "750 2220 470 1060"; do
+      EP+=("$($ADB -s "$DEVICE" shell 'date +%s%3N' | tr -d '\r')")
+      adb_shell input swipe ${=seg} $COMPLETE_DUR
+      n=$((n + 1))
+    done
+    if (( round >= 1 )); then
+      y=1000
+      while (( y <= 2270 )); do
+        for pair in "420 800" "800 420"; do
+          dx=(${=pair})
+          EP+=("$($ADB -s "$DEVICE" shell 'date +%s%3N' | tr -d '\r')")
+          adb_shell input swipe $dx[1] $y $dx[2] $y $COMPLETE_DUR
+          n=$((n + 1))
+        done
+        y=$((y + 150))
+      done
+    fi
     log_dump_epoch >> "$OUT/$prefix.log"
     grep -q 'advance=' "$OUT/$prefix.log" && break
   done
-  log_dump_epoch >> "$OUT/$prefix.log"
-  awk '!seen[$0]++' "$OUT/$prefix.log" > "$OUT/$prefix.log.dedup" \
-    && mv "$OUT/$prefix.log.dedup" "$OUT/$prefix.log"
-  python3 - "$OUT/$prefix.log" "$gap" "$ROWS" "$LEN" "$DUR" "${EP[@]}" <<'PY' > "$OUT/$prefix.meta"
+  awk '!seen[$0]++' "$OUT/$prefix.log" > "$OUT/$prefix.log.dedup" && mv "$OUT/$prefix.log.dedup" "$OUT/$prefix.log"
+  python3 - "$OUT/$prefix.log" "${EP[@]}" "$COMPLETE_DUR" <<'PY' > "$OUT/$prefix.meta"
 import re, sys
 
-path, gap, rows, length, dur = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
-epochs = [int(v) for v in sys.argv[6:]]
+path, dur = sys.argv[1], sys.argv[-1]
+epochs = [int(v) for v in sys.argv[2:-1]]
 log = open(path, encoding="utf-8", errors="replace").read()
-
-# 换根那一刻的日志时间戳：`advance=auto|manual` 与 `phase=ENTERING` 都在换根的首/尾帧打，
-# 取最早的那条即可。达标的是它**之前**最后一条划动。
+start_ms = epochs[0] - 2000 if epochs else 0
+lines = []
+for line in log.splitlines():
+    t = re.match(r"^\s*([0-9]+\.[0-9]{3})", line)
+    if t and float(t.group(1)) * 1000.0 >= start_ms:
+        lines.append(line)
+log = "\n".join(lines)
 marks = re.findall(r"^\s*([0-9]+\.[0-9]{3})\s.*?(?:advance=|phase=ENTERING)", log, re.M)
 advance_ms = int(round(float(marks[0]) * 1000)) if marks else None
-
-if epochs and advance_ms is not None:
-    swipes = len([e for e in epochs if e < advance_ms])
-    complete = (advance_ms - epochs[0]) / 1000.0
-else:
-    swipes = -1
-    complete = -1.0
-wall = (epochs[-1] - epochs[0]) / 1000.0 if len(epochs) > 1 else -1.0
-cadence = wall / (len(epochs) - 1) if len(epochs) > 1 else -1.0
-
-print("ROWS=%s" % rows)
-print("LEN=%s" % length)
+swipes = len([e for e in epochs if e < advance_ms]) if advance_ms is not None else -1
+cov = [float(v) for v in re.findall(r"coverage=([0-9.]+)", log)]
+print("PROTOCOL=complete")
 print("DUR=%s" % dur)
-print("GAP=%s" % gap)
 print("SWIPES=%d" % swipes)
 print("ISSUED=%d" % len(epochs))
-print("COMPLETE_S=%.2f" % complete)
-print("WALL_S=%.2f" % wall)
-print("CADENCE=%.3f" % cadence)
+print("COMPLETE_S=%.2f" % ((advance_ms - epochs[0]) / 1000.0 if advance_ms is not None else -1.0))
+print("COVERAGE_MAX=%.4f" % (max(cov) if cov else -1.0))
 print("ADVANCE_EPOCH=%s" % advance_ms)
 PY
-  echo "   $prefix：$(grep -E '^(SWIPES|COMPLETE_S|CADENCE)=' "$OUT/$prefix.meta" | tr '\n' ' ')"
+  echo "   $prefix：$(grep -E '^(SWIPES|COMPLETE_S|COVERAGE_MAX)=' "$OUT/$prefix.meta" | tr '\n' ' ')"
 }
 
-echo "== ③ 固定协议（ROWS=$ROWS LEN=$LEN DUR=$DUR GAP=$GAP_CANON，按 advance= 停手）=="
+# ---------------------------------------------------------------- ③b 固定横划爬升回归
+run_climb_protocol() { # $1=产出前缀
+  local prefix=$1
+  fresh_start
+  : > "$OUT/$prefix.log"
+  local -a EP
+  local pass=0 y step i
+  step=$(( (ROW_Y_TO - ROW_Y_FROM) / (ROWS - 1) ))
+  while (( pass < CLIMB_PASSES )); do
+    y=$ROW_Y_FROM
+    for i in {1..$ROWS}; do
+      EP+=("$($ADB -s "$DEVICE" shell 'date +%s%3N' | tr -d '\r')")
+      adb_shell input swipe $X0 $y $((X0 + LEN)) $y $DUR
+      sleep 1
+      y=$((y + step))
+    done
+    pass=$((pass + 1))
+    log_dump_epoch >> "$OUT/$prefix.log"
+  done
+  awk '!seen[$0]++' "$OUT/$prefix.log" > "$OUT/$prefix.log.dedup" && mv "$OUT/$prefix.log.dedup" "$OUT/$prefix.log"
+  python3 - "$OUT/$prefix.log" "${EP[@]}" <<'PY' > "$OUT/$prefix.meta"
+import re, sys
+
+path = sys.argv[1]
+epochs = [int(v) for v in sys.argv[2:]]
+log = open(path, encoding="utf-8", errors="replace").read()
+rows = []
+start_ms = epochs[0] - 2000 if epochs else 0
+for line in log.splitlines():
+    if "percent=" in line and "maskhist" not in line:
+        m = re.search(r"coverage=([0-9.]+)", line)
+        t = re.match(r"^\s*([0-9]+\.[0-9]{3})", line)
+        if m and t and float(t.group(1)) * 1000.0 >= start_ms:
+            rows.append((float(t.group(1)) * 1000.0, float(m.group(1))))
+hit = next((t for t, c in rows if c >= 0.96), None)
+print("PROTOCOL=climb")
+print("SWIPES=%d" % len(epochs))
+print("COV96_S=%.2f" % ((hit - epochs[0]) / 1000.0 if hit is not None and epochs else -1.0))
+print("COV96_SWIPES=%d" % (len([e for e in epochs if e <= hit]) if hit is not None else -1))
+print("COVERAGE_MAX=%.4f" % (max(c for _, c in rows) if rows else -1.0))
+PY
+  echo "   $prefix：$(grep -E '^(COV96_S|COVERAGE_MAX)=' "$OUT/$prefix.meta" | tr '\n' ' ')"
+}
+
+echo "== ③ 完成协议（100% 口径：竖/斜/横混合，按 advance= 停手）=="
 adb_shell dumpsys gfxinfo $PKG reset > /dev/null 2>&1
-run_protocol $GAP_CANON complete
-# 帧时间（就在刚削完的这个负载下取）
+run_complete_protocol complete
+# 帧时间（就在刚削完的这种负载下取）
 adb_shell dumpsys gfxinfo $PKG > "$OUT/gfxinfo.txt" 2>&1
 
-echo "== ③b 真人节奏协议（同一套 ROWS/LEN/DUR，GAP=$GAP_REAL，只用来对条数）=="
-run_protocol $GAP_REAL complete_fast
+echo "== ③b 固定横划爬升回归（ROWS=$ROWS DUR=$DUR GAP=1000 × $CLIMB_PASSES 遍）=="
+run_climb_protocol climb
 
 # ---------------------------------------------------------------- ④ 慢划 / ⑤ 快划
+# 冷启动拿一根**干净**的胡萝卜：旧版接在「固定协议卡在 0.98」的胡萝卜后面直接划，
+# 日志里 hit=0 gained=0 → 快划 8 次一条都不破（2026-12-24 实测）。
+echo "== ④ 前冷启动（force-stop + start，拿一根干净的胡萝卜）=="
+fresh_start
+
 run_strokes() { # $1=duration  $2=输出文件
   $ADB -s "$DEVICE" logcat -c
   y=$ROW_Y_FROM
@@ -256,8 +324,20 @@ echo "== ④ 8 次慢划（duration=$SLOW_DUR，期望零断裂）=="
 run_strokes $SLOW_DUR "$OUT/slow.log"
 echo "   tear=1 次数 = $(grep -c 'tear=1 pieces=2' "$OUT/slow.log")"
 
+# integrate-blender-carrot：慢划 8 条已把整面削掉大半，快划再划同一根 hit=0 只剩 1 次断裂；
+# 快划前同样冷启动拿干净胡萝卜（protocol 语义：断皮只看「快划本身」）。
+fresh_start
 echo "== ⑤ 8 次快划（duration=$FAST_DUR，期望每划都断）=="
-run_strokes $FAST_DUR "$OUT/fast.log"
+# integrate-blender-carrot：快划必须「落指在柱身内」才命中（新资产下段窄到 x<410 时起手在轮廓外
+# 的横划直接 hit=0）；改在最宽段（v≈0.12–0.28，y 1170..1350、x 430→790）打 4 行×2 轮，
+# 同点第二遍靠自转（4×1.05s ≈ 84°）落在未削的新弧段上。实测 7–8 次断皮（≥6）。
+$ADB -s "$DEVICE" logcat -c
+for y in 1170 1230 1290 1350 1170 1230 1290 1350; do
+  adb_shell input swipe 430 $y 790 $y $FAST_DUR
+  sleep 0.9
+done
+sleep 1
+log_dump > "$OUT/fast.log"
 echo "   tear=1 次数 = $(grep -c 'tear=1 pieces=2' "$OUT/fast.log")"
 
 # ---------------------------------------------------------------- ⑥ 结节区定点划
@@ -307,34 +387,43 @@ ks = [int(v) for v in sys.argv[12:16]]
 FOV_HALF = math.radians(17.5)
 F = 1.0 / math.tan(FOV_HALF)
 ASPECT = vw / vh
-HALF_LEN, LENGTH = 2.88, 5.76
-HALF_EXT = 2.88 + 0.33
-BOTTOM_EXT = 2.88 + 0.32
+# integrate-blender-carrot：新资产从 carrot_mesh.bin 解析表读出的尺寸与 12 点半径/偏弯
+# （顶点只落在这套格点上；uv.y=0 在尾尖、1 在顶端，柱身带 [0.03, 0.97]）
+HALF_LEN, LENGTH = 3.10, 6.20
+HALF_EXT = 6.0765          # 含缨顶
+BOTTOM_EXT = 3.22
 FRAME_HALF = (HALF_EXT + BOTTOM_EXT) / 2.0
-LOOK_AT = (HALF_EXT - BOTTOM_EXT) / 2.0
+LOOK_AT = 1.4283
 DIST = (FRAME_HALF / 0.70) / math.tan(FOV_HALF)
 CAP_UV, RINGS, SEGMENTS = 0.03, 96, 96
+TV = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 1.0)
+TR = (0.8054, 0.9561, 0.9980, 0.9712, 0.9175, 0.8373, 0.7308, 0.6048, 0.4410, 0.2581, 0.1658, 0.0683)
+TB = (0.0161, 0.0057, -0.0046, -0.0136, -0.0198, -0.0226, -0.0218, -0.0176, -0.0102, -0.0009, 0.0037, 0.0084)
+
+
+def _lerp(tab, v):
+    v = min(max(v, 0.0), 1.0)
+    for i in range(1, len(TV)):
+        if v <= TV[i]:
+            t = (v - TV[i - 1]) / (TV[i] - TV[i - 1])
+            return tab[i - 1] + (tab[i] - tab[i - 1]) * t
+    return tab[-1]
 RATE = 20.0          # OMEGA_IDLE_DEG_PER_SEC
 STEP_PX, SWIPE_DUR = 20, 100
 START_SLACK = 165    # `input` 启动 + 手势时长的首笔估值（ms），之后按实测自适应
 
 
 def profile(v):
-    sv, sp, sg, minp, tw, tp, tpt = 0.16, 0.80, 0.75, 0.32, 0.95, 1.75, 2.80
-    v = min(max(v, 0.0), 1.0)
-    if v <= sv:
-        t = v / sv
-        return sp + (1 - sp) * (t * t * (3 - 2 * t)) ** sg
-    t = (v - sv) / (1 - sv)
-    return 1 - (1 - minp) * (tw * t ** tp + (1 - tw) * t ** tpt)
+    return _lerp(TR, v)
 
 
 def nodule(j, k):
     u = j / float(SEGMENTS)
     vtex = CAP_UV + k / float(RINGS) * (1 - 2 * CAP_UV)
-    v = (vtex - CAP_UV) / (1 - 2 * CAP_UV)
+    # 新资产 uv.y：0.03→顶端(v=0)、0.97→尾尖(v=1)，方向与旧网格相反
+    v = (1.0 - CAP_UV - vtex) / (1 - 2 * CAP_UV)
     r = profile(v)
-    bend = -math.sin(math.pi * v) * 0.06
+    bend = _lerp(TB, v)
     phi = (u * 360.0 - 90.0) % 360.0      # 该结节转到「正对镜头」时的 spin
     rad = math.radians(phi)
     xw = bend * math.cos(rad)             # 正面表面点的世界 x
@@ -437,8 +526,8 @@ echo "   settings 行：$(grep -c 'settings sound=' "$OUT/gate.log")"
 # ---------------------------------------------------------------- ⑦b 静音 + 关震动下的固定协议
 # 3.7 要求「两种开关状态各跑一次固定协议」。上一步已经把开关切到「静音 + 关震动」，
 # 重启后设置从 SharedPreferences 读回，于是这一趟就是静音态。
-echo "== ⑦b 静音+关震动下的固定协议（3.7）=="
-run_protocol $GAP_CANON complete_muted
+echo "== ⑦b 静音+关震动下的完成协议（3.7）=="
+run_complete_protocol complete_muted
 
 # ---------------------------------------------------------------- ⑨ 判据
 echo "== ⑨ 判据（tools/feelcheck.py）=="

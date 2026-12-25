@@ -31,6 +31,10 @@ import kotlin.math.sqrt
  *    （修正 spike 里 cap 环 vTex 反序的问题，D3.3）。
  * 7. **法线**用生成后的顶点栅格做中心差分再叉乘——弯曲 / 锥度 / 凹凸自动吃进去。
  */
+@Deprecated(
+    "程序化回转体网格已由 Blender 写实资产打包网格（CarrotMeshAsset / assets/carrot_mesh.bin）取代；" +
+        "渲染器不再调用本类，仅保留旧单测与历史对照。",
+)
 object CarrotMeshBuilder {
 
     /** 角度方向段数（绕 Y 轴一周）。96 段 × 1024 贴图 = 一圈 10.7 texel/段，u 不需要重复。 */

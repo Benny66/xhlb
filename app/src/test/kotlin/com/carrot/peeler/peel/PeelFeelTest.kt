@@ -101,7 +101,9 @@ class PeelFeelTest {
         val camera = CarrotCamera(1080, 1920)
         val pose = CarrotPose()
         var checked = 0
-        val samples = 24
+        // 新资产取景更小（整根含缨占屏 70%，柱身宽 ≈250px），24×24 采样只剩几十个命中点不够覆盖；
+        // 48×48 把网格步长降到 22px，实测命中 > 200 个屏幕点。
+        val samples = 48
         for (i in 0 until samples) {
             for (j in 0 until samples) {
                 val px = 1080f * (i + 0.5f) / samples
@@ -136,8 +138,8 @@ class PeelFeelTest {
         val noduleIndex = 0
         val noduleThetaDeg = NoduleField.CENTER_U[noduleIndex] * 360f
         val pose = CarrotPose(rotationDeg = noduleThetaDeg - 90f)
-        // 结节中心的本体 v（由纹理 v 反解）
-        val bodyV = (NoduleField.CENTER_V[noduleIndex] - CarrotGeometry.CAP_UV_SPAN) /
+        // 结节中心的本体 v（由纹理 v 反解；资产 uv.y 0=尾尖、1=顶端，与 App 的 v 反向）
+        val bodyV = (1f - CarrotGeometry.CAP_UV_SPAN - NoduleField.CENTER_V[noduleIndex]) /
             (1f - 2f * CarrotGeometry.CAP_UV_SPAN)
         val point = CarrotGeometry.surfacePoint(bodyV, noduleThetaDeg)
         val screen = camera.project(pose, point.x, point.y, point.z)

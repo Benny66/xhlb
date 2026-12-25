@@ -81,6 +81,22 @@ class CarrotGlView(context: Context) : GLSurfaceView(context) {
         const val SEED_OFFSET = 1442695040888963407L
     }
 
+    /**
+     * 形体真值来自 Blender 资产的打包网格（integrate-blender-carrot）：必须作为**声明在渲染器之前**
+     * 的属性先初始化——Kotlin 按声明顺序执行属性初始化，之前写成 `init { install() }` 排在
+     * `renderer` 后面，真机冷启动直接 `ExceptionInInitializerError`（CarrotCamera 静态块先读
+     * halfExtentY，此时还没 install，走到 JVM 单测路径找不到 bin）。
+     */
+    private val geometryAsset = CarrotGeometry.install(
+        context.assets.open("carrot_mesh.bin").readBytes(),
+    ).also { asset ->
+        android.util.Log.i(
+            "PEEL",
+            "geometry ready: vertices=${asset.vertexCount} triangles=${asset.triangleCount} " +
+                "body=${asset.bodyTriangleCount} leaf=${asset.leafTriangleCount} " +
+                "parts=${asset.partCounts.contentToString()} meshLoadMs=%.1f".format(asset.loadMillis),
+        )
+    }
     private val renderer = CarrotRenderer3D(context.assets, null, resources.displayMetrics.density)
     private val spin = SpinState()
     private val haptics = Haptics(context)

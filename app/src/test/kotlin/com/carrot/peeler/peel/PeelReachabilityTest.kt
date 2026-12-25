@@ -40,6 +40,9 @@ class PeelReachabilityTest {
     private val deviceDensity = 2.75f
 
     private val camera = CarrotCamera(viewportWidth.toInt(), viewportHeight.toInt())
+
+    /** 探针笔画长度（px）：见 `stampAtFrontPoint` 的说明。 */
+    private val PROBE_PX = 0.5f
     private val pose = CarrotPose()
 
     /** 正常玩法：每遍在正面横向铺开的纵向划动条数。 */
@@ -264,7 +267,9 @@ class PeelReachabilityTest {
     private fun stampAtFrontPoint(engine: PeelEngine, spun: CarrotPose, v: Float) {
         val point = CarrotGeometry.surfacePoint(v, 90f)
         val screen = camera.project(spun, point.x, point.y, point.z)
-        engine.applyStroke(camera, spun, screen[0], screen[1], screen[0] + 3f, screen[1])
+        // 笔画探针只挪 0.5px（`applyStroke` 忽略零长度段）：新资产尾尖 `v=0.99` 半径仅 0.069 ≈ 10px，
+        // 探针若偏 3px（≈30% 半径）会把落点推到轮廓外/绕到另一侧，制造「网格探针漏洞」而不是真不可达。
+        engine.applyStroke(camera, spun, screen[0], screen[1], screen[0] + PROBE_PX, screen[1])
     }
 
     private fun fmt(value: Float): String {

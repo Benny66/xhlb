@@ -6,7 +6,7 @@ import android.opengl.GLSurfaceView
 import android.util.Log
 import com.carrot.peeler.peel.CarrotCamera
 import com.carrot.peeler.peel.CarrotGeometry
-import com.carrot.peeler.peel.CarrotMeshBuilder
+import com.carrot.peeler.peel.CarrotMeshAsset
 import com.carrot.peeler.peel.CarrotPose
 import com.carrot.peeler.peel.PeelEngine
 import com.carrot.peeler.peel.PeelFeel
@@ -17,7 +17,6 @@ import com.carrot.peeler.peel.TearModel
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
-import java.nio.ShortBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
@@ -44,7 +43,8 @@ class CarrotRenderer3D(
     private val density: Float = PeelTuning.DEFAULT_DENSITY,
 ) : GLSurfaceView.Renderer {
 
-    private val mesh = CarrotMeshBuilder.build()
+    /** 打包网格（`assets/carrot_mesh.bin`，零解析）：顶点 / 索引 direct buffer 直接传 GL。 */
+    private val mesh: CarrotMeshAsset get() = CarrotGeometry.mesh
 
     /**
      * 削除引擎（掩码是唯一真值）。**公开给 [com.carrot.peeler.CarrotGlView]**：
@@ -93,14 +93,14 @@ class CarrotRenderer3D(
     private var backgroundProgram = 0
     private var carrotVao = 0
     private var backgroundVao = 0
-    private var positionBuffer = 0
-    private var normalBuffer = 0
-    private var uvBuffer = 0
-    private var materialBuffer = 0
+    private var vertexBuffer = 0
     private var indexBuffer = 0
     private var backgroundBuffer = 0
     private var skinTexture = 0
     private var fleshTexture = 0
+    private var normalTexture = 0
+    private var roughnessTexture = 0
+    private var leafTexture = 0
     private var maskTexture = 0
 
     /** 皮屑与皮堆（组 7，design D8）。所有可变状态只在 GL 线程碰。 */
@@ -131,6 +131,10 @@ class CarrotRenderer3D(
     private var uNormalMatrix = -1
     private var uSkin = -1
     private var uFlesh = -1
+    private var uNormalMap = -1
+    private var uRoughness = -1
+    private var uLeaf = -1
+    private var uLeafAlphaCutoff = -1
     private var uTextureUvOffset = -1
     private var uCameraPosition = -1
     private var uKeyDirection = -1
@@ -151,15 +155,6 @@ class CarrotRenderer3D(
     private var uVerticalShadeEdgeLo = -1
     private var uVerticalShadeEdgeHi = -1
     private var uHalfExtentY = -1
-    private var uTexelSize = -1
-    private var uBumpStrength = -1
-    private var uBumpLod = -1
-    private var uBumpTexelStep = -1
-    private var uBumpSwirlMaxDeg = -1
-    private var uSkinDetailGain = -1
-    private var uSkinDetailLod = -1
-    private var uSkinFineGain = -1
-    private var uSkinFineLod = -1
     private var uPeelMask = -1
     private var uMaskTexelSize = -1
     private var uPeelEdgeLo = -1
@@ -178,8 +173,6 @@ class CarrotRenderer3D(
     private var uFleshSpecWidePow = -1
     private var uFleshSpecWideGain = -1
     private var uFleshLitScale = -1
-    private var uFleshBumpScale = -1
-    private var uFleshDetailScale = -1
 
     private var bTopColor = -1
     private var bBottomColor = -1
@@ -226,6 +219,16 @@ class CarrotRenderer3D(
         uploadBackground()
         skinTexture = GlTextures.uploadFromAsset(assets, RenderTuning.SKIN_ASSET)
         fleshTexture = GlTextures.uploadFromAsset(assets, RenderTuning.FLESH_ASSET)
+        normalTexture = GlTextures.uploadFromAsset(assets, RenderTuning.NORMAL_ASSET)
+        roughnessTexture = GlTextures.uploadFromAsset(assets, RenderTuning.ROUGHNESS_ASSET)
+        // 缨叶是 RGBA 图集：不预乘 alpha、横纵都 CLAMP_TO_EDGE（图集不可重复）
+        leafTexture = GlTextures.uploadFromAsset(
+            assets,
+            RenderTuning.LEAF_ASSET,
+            wrapS = GLES30.GL_CLAMP_TO_EDGE,
+            wrapT = GLES30.GL_CLAMP_TO_EDGE,
+            unpremultiplied = true,
+        )
         // 削皮掩码（GL_R8，512×384，S=REPEAT / T=CLAMP_TO_EDGE / LINEAR，不生成 mipmap）
         maskTexture = GlTextures.createMaskTexture(PeelMask.MASK_U, PeelMask.MASK_V)
         // **上下文重建后必须整张重传**：这张新纹理是全 0 的，而 `engine.mask` 里的数据还在。
@@ -245,7 +248,9 @@ class CarrotRenderer3D(
 
         Log.i(
             TAG,
-            "mesh ready: ${mesh.vertexCount} vertices, ${mesh.triangleCount} triangles, " +
+            "mesh ready: ${mesh.vertexCount} vertices, ${mesh.triangleCount} triangles " +
+                "(body=${mesh.bodyTriangleCount} leaf=${mesh.leafTriangleCount}) " +
+                "parts=${mesh.partCounts.contentToString()} meshLoadMs=%.1f ".format(mesh.loadMillis) +
                 "length=${CarrotGeometry.length} frameHalf=${CarrotGeometry.frameHalf} " +
                 "lookAtY=${CarrotGeometry.lookAtY} halfExtentY=${CarrotGeometry.halfExtentY} " +
                 // 采样偏移与 uniform 位置：`uUvLoc < 0` 就说明着色器把这个 uniform 优化掉了，
@@ -534,19 +539,7 @@ class CarrotRenderer3D(
         set1(uVerticalShadeEdgeHi, RenderTuning.VERTICAL_SHADE_EDGE_HI)
         // 分母引用形体真值（CarrotGeometry.halfExtentY = 3.39），**不写死**
         set1(uHalfExtentY, CarrotGeometry.halfExtentY)
-        GLES30.glUniform2f(
-            uTexelSize,
-            1f / RenderTuning.TEXTURE_SIZE,
-            1f / RenderTuning.TEXTURE_SIZE,
-        )
-        set1(uBumpStrength, RenderTuning.BUMP_STRENGTH)
-        set1(uBumpLod, RenderTuning.BUMP_LOD)
-        set1(uBumpTexelStep, RenderTuning.BUMP_TEXEL_STEP)
-        set1(uBumpSwirlMaxDeg, RenderTuning.BUMP_SWIRL_MAX_DEG)
-        set1(uSkinDetailGain, RenderTuning.SKIN_DETAIL_GAIN)
-        set1(uSkinDetailLod, RenderTuning.SKIN_DETAIL_LOD)
-        set1(uSkinFineGain, RenderTuning.SKIN_FINE_GAIN)
-        set1(uSkinFineLod, RenderTuning.SKIN_FINE_LOD)
+        set1(uLeafAlphaCutoff, RenderTuning.LEAF_ALPHA_CUTOFF)
         // 削开处（D5）：掩码 uv 就是贴图 uv，texel 尺寸是掩码自己的分辨率，不是 1/1024
         set1(uPeelEdgeLo, RenderTuning.PEEL_EDGE_LO)
         set1(uPeelEdgeHi, RenderTuning.PEEL_EDGE_HI)
@@ -564,8 +557,6 @@ class CarrotRenderer3D(
         set1(uFleshSpecWidePow, RenderTuning.FLESH_SPEC_WIDE_POW)
         set1(uFleshSpecWideGain, RenderTuning.FLESH_SPEC_WIDE_GAIN)
         set3(uFleshLitScale, RenderTuning.FLESH_LIT_SCALE)
-        set1(uFleshBumpScale, RenderTuning.FLESH_BUMP_SCALE)
-        set1(uFleshDetailScale, RenderTuning.FLESH_DETAIL_SCALE)
         GLES30.glUniform2f(
             uMaskTexelSize,
             1f / PeelMask.MASK_U,
@@ -576,22 +567,35 @@ class CarrotRenderer3D(
         // 掩码与几何是同一套 uv，挪了削口就与手指位置错位。
         GLES30.glUniform2f(uTextureUvOffset, uvOffset[0], uvOffset[1])
 
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, skinTexture)
-        if (uSkin >= 0) GLES30.glUniform1i(uSkin, 0)
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, fleshTexture)
-        if (uFlesh >= 0) GLES30.glUniform1i(uFlesh, 1)
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, maskTexture)
-        if (uPeelMask >= 0) GLES30.glUniform1i(uPeelMask, 2)
+        bindTexture(0, skinTexture, uSkin)
+        bindTexture(1, fleshTexture, uFlesh)
+        bindTexture(2, normalTexture, uNormalMap)
+        bindTexture(3, roughnessTexture, uRoughness)
+        bindTexture(4, leafTexture, uLeaf)
+        bindTexture(5, maskTexture, uPeelMask)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
 
+        // 两次 draw：先 body 段（表皮 + 冠基，保留背面剔除），再 leaf 段（缨叶，双面）
         GLES30.glBindVertexArray(carrotVao)
+        GLES30.glEnable(GLES30.GL_CULL_FACE)
         GLES30.glDrawElements(
-            GLES30.GL_TRIANGLES, mesh.indexCount, GLES30.GL_UNSIGNED_SHORT, 0,
+            GLES30.GL_TRIANGLES, mesh.bodyIndexCount, GLES30.GL_UNSIGNED_SHORT, 0,
         )
+        GLES30.glDisable(GLES30.GL_CULL_FACE)
+        GLES30.glDrawElements(
+            GLES30.GL_TRIANGLES,
+            mesh.leafIndexCount,
+            GLES30.GL_UNSIGNED_SHORT,
+            mesh.bodyIndexCount * 2,
+        )
+        GLES30.glEnable(GLES30.GL_CULL_FACE)
         GLES30.glBindVertexArray(0)
+    }
+
+    private fun bindTexture(unit: Int, texture: Int, uniform: Int) {
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
+        if (uniform >= 0) GLES30.glUniform1i(uniform, unit)
     }
 
     // ------------------------------------------------------------------ 资源
@@ -601,22 +605,23 @@ class CarrotRenderer3D(
         sheets.onGlReleased()
         if (sheetProgram != 0) GLES30.glDeleteProgram(sheetProgram)
         sheetProgram = 0
-        GlTextures.release(skinTexture, fleshTexture, maskTexture)
+        GlTextures.release(
+            skinTexture, fleshTexture, normalTexture, roughnessTexture, leafTexture, maskTexture,
+        )
         skinTexture = 0
         fleshTexture = 0
+        normalTexture = 0
+        roughnessTexture = 0
+        leafTexture = 0
         maskTexture = 0
         if (carrotProgram != 0) GLES30.glDeleteProgram(carrotProgram)
         if (backgroundProgram != 0) GLES30.glDeleteProgram(backgroundProgram)
         carrotProgram = 0
         backgroundProgram = 0
-        val buffers = intArrayOf(
-            positionBuffer, normalBuffer, uvBuffer, materialBuffer, indexBuffer, backgroundBuffer,
-        ).filter { it != 0 }.toIntArray()
+        val buffers = intArrayOf(vertexBuffer, indexBuffer, backgroundBuffer)
+            .filter { it != 0 }.toIntArray()
         if (buffers.isNotEmpty()) GLES30.glDeleteBuffers(buffers.size, buffers, 0)
-        positionBuffer = 0
-        normalBuffer = 0
-        uvBuffer = 0
-        materialBuffer = 0
+        vertexBuffer = 0
         indexBuffer = 0
         backgroundBuffer = 0
         val vaos = intArrayOf(carrotVao, backgroundVao).filter { it != 0 }.toIntArray()
@@ -631,6 +636,10 @@ class CarrotRenderer3D(
         uNormalMatrix = GLES30.glGetUniformLocation(carrotProgram, "uNormalMatrix")
         uSkin = GLES30.glGetUniformLocation(carrotProgram, "uSkin")
         uFlesh = GLES30.glGetUniformLocation(carrotProgram, "uFlesh")
+        uNormalMap = GLES30.glGetUniformLocation(carrotProgram, "uNormalMap")
+        uRoughness = GLES30.glGetUniformLocation(carrotProgram, "uRoughness")
+        uLeaf = GLES30.glGetUniformLocation(carrotProgram, "uLeaf")
+        uLeafAlphaCutoff = GLES30.glGetUniformLocation(carrotProgram, "uLeafAlphaCutoff")
         uTextureUvOffset = GLES30.glGetUniformLocation(carrotProgram, "uTextureUvOffset")
         uCameraPosition = GLES30.glGetUniformLocation(carrotProgram, "uCameraPosition")
         uKeyDirection = GLES30.glGetUniformLocation(carrotProgram, "uKeyDirection")
@@ -651,15 +660,6 @@ class CarrotRenderer3D(
         uVerticalShadeEdgeLo = GLES30.glGetUniformLocation(carrotProgram, "uVerticalShadeEdgeLo")
         uVerticalShadeEdgeHi = GLES30.glGetUniformLocation(carrotProgram, "uVerticalShadeEdgeHi")
         uHalfExtentY = GLES30.glGetUniformLocation(carrotProgram, "uHalfExtentY")
-        uTexelSize = GLES30.glGetUniformLocation(carrotProgram, "uTexelSize")
-        uBumpStrength = GLES30.glGetUniformLocation(carrotProgram, "uBumpStrength")
-        uBumpLod = GLES30.glGetUniformLocation(carrotProgram, "uBumpLod")
-        uBumpTexelStep = GLES30.glGetUniformLocation(carrotProgram, "uBumpTexelStep")
-        uBumpSwirlMaxDeg = GLES30.glGetUniformLocation(carrotProgram, "uBumpSwirlMaxDeg")
-        uSkinDetailGain = GLES30.glGetUniformLocation(carrotProgram, "uSkinDetailGain")
-        uSkinDetailLod = GLES30.glGetUniformLocation(carrotProgram, "uSkinDetailLod")
-        uSkinFineGain = GLES30.glGetUniformLocation(carrotProgram, "uSkinFineGain")
-        uSkinFineLod = GLES30.glGetUniformLocation(carrotProgram, "uSkinFineLod")
         uPeelMask = GLES30.glGetUniformLocation(carrotProgram, "uPeelMask")
         uMaskTexelSize = GLES30.glGetUniformLocation(carrotProgram, "uMaskTexelSize")
         uPeelEdgeLo = GLES30.glGetUniformLocation(carrotProgram, "uPeelEdgeLo")
@@ -678,8 +678,6 @@ class CarrotRenderer3D(
         uFleshSpecWidePow = GLES30.glGetUniformLocation(carrotProgram, "uFleshSpecWidePow")
         uFleshSpecWideGain = GLES30.glGetUniformLocation(carrotProgram, "uFleshSpecWideGain")
         uFleshLitScale = GLES30.glGetUniformLocation(carrotProgram, "uFleshLitScale")
-        uFleshBumpScale = GLES30.glGetUniformLocation(carrotProgram, "uFleshBumpScale")
-        uFleshDetailScale = GLES30.glGetUniformLocation(carrotProgram, "uFleshDetailScale")
 
         bTopColor = GLES30.glGetUniformLocation(backgroundProgram, "uTopColor")
         bBottomColor = GLES30.glGetUniformLocation(backgroundProgram, "uBottomColor")
@@ -696,34 +694,56 @@ class CarrotRenderer3D(
         bShadowRadiusY = GLES30.glGetUniformLocation(backgroundProgram, "uShadowRadiusY")
     }
 
+    /**
+     * 上传打包网格：**一个交错顶点缓冲（40B stride）+ 一个索引缓冲**，按属性偏移建 VAO。
+     *
+     * 布局：`pos@0(3f) normal@12(3f) uv@24(2f) part@32(1f) wind@36(1f)`——与 `pack_carrot.py` 一致。
+     * `glBufferData` 直接用 [CarrotMeshAsset.vertexBuffer] / [CarrotMeshAsset.indexBuffer]（direct、小端、position=0），
+     * 不复制成 FloatArray / ShortArray。
+     */
     private fun uploadMesh() {
         val vao = IntArray(1)
         GLES30.glGenVertexArrays(1, vao, 0)
         carrotVao = vao[0]
         GLES30.glBindVertexArray(carrotVao)
 
-        val buffers = IntArray(5)
-        GLES30.glGenBuffers(5, buffers, 0)
-        positionBuffer = buffers[0]
-        normalBuffer = buffers[1]
-        uvBuffer = buffers[2]
-        materialBuffer = buffers[3]
-        indexBuffer = buffers[4]
+        val buffers = IntArray(2)
+        GLES30.glGenBuffers(2, buffers, 0)
+        vertexBuffer = buffers[0]
+        indexBuffer = buffers[1]
 
-        bindAttribute(positionBuffer, mesh.positions, 0, 3)
-        bindAttribute(normalBuffer, mesh.normals, 1, 3)
-        bindAttribute(uvBuffer, mesh.uvs, 2, 2)
-        bindAttribute(materialBuffer, mesh.materials, 3, 1)
+        val stride = CarrotMeshAsset.VERTEX_STRIDE_BYTES
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vertexBuffer)
+        GLES30.glBufferData(
+            GLES30.GL_ARRAY_BUFFER,
+            mesh.vertexBuffer.capacity(),
+            mesh.vertexBuffer,
+            GLES30.GL_STATIC_DRAW,
+        )
+        bindAttribPointer(0, 3, stride, 0)
+        bindAttribPointer(1, 3, stride, 12)
+        bindAttribPointer(2, 2, stride, 24)
+        bindAttribPointer(3, 1, stride, 32)
+        bindAttribPointer(4, 1, stride, 36)
 
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, indexBuffer)
         GLES30.glBufferData(
             GLES30.GL_ELEMENT_ARRAY_BUFFER,
-            mesh.indices.size * 2,
-            shortBuffer(mesh.indices),
+            mesh.indexBuffer.capacity(),
+            mesh.indexBuffer,
             GLES30.GL_STATIC_DRAW,
         )
         GLES30.glBindVertexArray(0)
     }
+
+    private fun bindAttribPointer(location: Int, size: Int, stride: Int, offsetBytes: Int) {
+        GLES30.glEnableVertexAttribArray(location)
+        GLES30.glVertexAttribPointer(location, size, GLES30.GL_FLOAT, false, stride, offsetBytes)
+    }
+
+    private fun floatBuffer(data: FloatArray): FloatBuffer =
+        ByteBuffer.allocateDirect(data.size * 4).order(ByteOrder.nativeOrder())
+            .asFloatBuffer().put(data).also { it.position(0) }
 
     private fun bindAttribute(buffer: Int, data: FloatArray, location: Int, size: Int) {
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, buffer)
@@ -755,14 +775,6 @@ class CarrotRenderer3D(
     private fun set3(location: Int, value: FloatArray) {
         if (location >= 0) GLES30.glUniform3f(location, value[0], value[1], value[2])
     }
-
-    private fun floatBuffer(data: FloatArray): FloatBuffer =
-        ByteBuffer.allocateDirect(data.size * 4).order(ByteOrder.nativeOrder())
-            .asFloatBuffer().put(data).also { it.position(0) }
-
-    private fun shortBuffer(data: ShortArray): ShortBuffer =
-        ByteBuffer.allocateDirect(data.size * 2).order(ByteOrder.nativeOrder())
-            .asShortBuffer().put(data).also { it.position(0) }
 
     private companion object {
         const val TAG = "PEEL"

@@ -15,7 +15,7 @@ object RenderTuning {
     /** 纵向 FOV（度）：35° 接近手机主摄人像焦段，透视不夸张。 */
     const val FOV_Y_DEG = 35f
 
-    /** 胡萝卜（含蒂盘）占屏高比例 = 0.70（取景公式见 `CarrotGeometry.frameHalf` / `lookAtY`）。 */
+    /** 胡萝卜（含缨叶、冠基的整根包围盒）占屏高比例 = 0.70（取景公式见 `CarrotGeometry.frameHalf` / `lookAtY`）。 */
     const val FRAME_COVERAGE = 0.70f
 
     // ---------------------------------------------------------------- 主光
@@ -249,7 +249,7 @@ object RenderTuning {
     const val PEEL_EDGE_DARK_GAIN = 0.16f
 
     /**
-     * 削口**受光侧亮边**的增益 **0.70**。
+     * 削口**受光侧亮边**的增益 **0.85**（integrate-blender-carrot 5.2 由 0.70 抬档）。
      *
      * **历史（四档，都由同一条真机判据推动）**：`0.16` → `0.34` → `0.55` → **`0.70`（现值）**。
      *
@@ -261,7 +261,9 @@ object RenderTuning {
      * · 暗边一侧由 [PEEL_EDGE_DARK_GAIN] + 凹陷法线扰动管住（实测 0.769×，判据 ≤0.90×），
      *   所以这里**只抬受光侧，不动暗边**。
      */
-    const val PEEL_EDGE_LIGHT_GAIN = 0.70f
+    // integrate-blender-carrot 5.2 真机：0.70 下 18% 覆盖率样本 1.126×、35% 样本跌到 1.026×（<1.06）；
+    // 抬到 0.85 后 35.4% 样本亮峰 1.097×、边带 17px、暗谷 0.691×、果肉亮度 1.205× → 削口 4/4 PASS。
+    const val PEEL_EDGE_LIGHT_GAIN = 0.85f
 
     /**
      * 凹陷求斜率与软掩码的邻居采样偏移（掩码 texel）：**1.0**（旧 2.5 / design 上一稿 1.5）。
@@ -432,11 +434,23 @@ object RenderTuning {
     /** 各向异性过滤上限（圆柱侧壁是强掠射角，没有它竖纤维会被 mipmap 抹平）。 */
     const val ANISOTROPY_CAP = 8f
 
-    /** 表皮贴图资源。 */
+    /** 表皮 albedo 贴图资源（sRGB，来自 Blender 资产 `textures/carrot_skin.png`）。 */
     const val SKIN_ASSET = "carrot_skin.png"
 
-    /** 果肉贴图资源（与表皮 1024×1024 同 UV）。 */
+    /** 果肉贴图资源（与表皮 1024×1024 同 UV，来自 `textures/carrot_flesh.png`）。 */
     const val FLESH_ASSET = "carrot_flesh.png"
+
+    /** 表皮切线空间法线贴图（+Y OpenGL 约定，RGB 线性采样）。 */
+    const val NORMAL_ASSET = "carrot_normal.png"
+
+    /** 表皮粗糙度贴图（灰度，单通道语义）。 */
+    const val ROUGHNESS_ASSET = "carrot_roughness.png"
+
+    /** 缨叶 RGBA 图集（alpha 裁切 0.42、双面、CLAMP_TO_EDGE，不重复）。 */
+    const val LEAF_ASSET = "carrot_leaf.png"
+
+    /** 缨叶 alpha 裁切阈值：`alpha < LEAF_ALPHA_CUTOFF` 的片元 discard（= 资产 glb 的 alphaMode MASK cutoff）。 */
+    const val LEAF_ALPHA_CUTOFF = 0.42f
 
     /** 贴图边长（texel 尺寸 = 1/该值）。 */
     const val TEXTURE_SIZE = 1024f

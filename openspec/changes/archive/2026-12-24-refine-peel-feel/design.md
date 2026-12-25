@@ -2,14 +2,26 @@
 
 实现方**没有任何对话上下文**，本文件自解释。
 
+### D0 口径重定标（2026-12-24）：对齐 `fix-peel-completion-accuracy` 的 100% 完成口径
+
+本变更 2026-12-03 起草时的判据建立在 `COVERAGE_COMPLETE = 0.96`、`CELL_PEELED_THRESHOLD = 0.35` 之上。2026-12-04 归档的 `fix-peel-completion-accuracy` 把两者收敛为 **1.0 / 0.50**（用户口径「必须削到 100% 才算完」），于是本变更的 0.96 / 0.35 / 24–32s / 20–28 遍口径全部失效：
+
+- **`COVERAGE_COMPLETE` 1.0**：固定 6 行横划协议（单向、`DUR = 150`、`GAP = 1000`）实测在 **180 条**后最高只到 0.990–0.991（`/tmp/measure-feel`），永远到不了 100%——这正是 `peel-completion` 写明的「单一方向卡 99.x% 是正确行为」，不是死局。
+- **完成协议改用已验收的混合协议**（即 `tools/peel-100pct-device.sh` 的做法）：每 10 刀 = 6 刀竖划 `x = 400..800`（`y 470 ↔ 2240`，`DUR = 230`）+ 4 刀斜划，走满 80 刀后每轮补一遍双向横划（`y = 520..2200` 步长 168）；判据仍是 `advance=` 出现（= `coverage = 1.0`）。真机 344e9023 三次实测 **64 / 64 / 102 刀、32 / 32 / 48 秒**（刀数与自转相位有关，所以给 40–160 刀的区间；`fix-peel-completion-accuracy` 的归档记录为 110–150 刀）。
+- **「外缘放缓不许把削皮加速到失真」的守卫**保留为两问：① 完成协议刀数 ∈ [40, 160]；② 固定 6 行横划协议首笔到 `coverage ≥ 0.96` ≤45 秒（实测 35.9 秒）。
+- **阈值口径同步**：`CELL_PEELED_THRESHOLD` 0.35 → 0.50，于是「贴边擦过」的判据从 12 次过线、6 次不到 改成 **16 次过线、12 次不到**（`0.55 × 0.1^1.2 × 12 ≈ 0.41 < 0.50`；`PeelMaskTest.brushEdgeIsForgivingButNotInstant` 已按 0.50 断言）。
+- **开关一致性判据**：原先的「静音态与有声态完成时间差 ≤1s」在 100% 口径下不成立（同一协议刀数会差 38 刀以上），改为「两趟都必须 40–160 刀内到 100%、刀数差 ≤60 刀、`muted=true`、帧时间中位 ≤16.7ms」。
+- **慢划 / 快划段必须在干净胡萝卜上跑**：旧脚本接在「固定协议卡在 0.98」之后直接划，`gained = 0` → `tear = 0`（快划 8 次一条都不破，实测 `fast.log` 里 `hit=0 gained=0`）。现在慢划段前 `am force-stop` + 冷启动拿一根新的。
+
+
 ### 现在的实现（已归档、已真机验证）
 
 | 环节 | 现状 |
 |---|---|
 | 触摸 | `CarrotGlView.onTouchEvent`（UI 线程）只记坐标与 `fingerVx`，`queueEvent` 投到 GL 线程；`ACTION_MOVE` 里已经算出 `dx / dy / dtSec`，**速度信息现成，只是没往削皮链路传** |
 | 削皮 | `CarrotRenderer3D.submitStroke(fromX, fromY, toX, toY)` → `PeelEngine.applyStroke(...)` 按 `STROKE_STEP_DP = 6dp` 补点 → 每点 `CarrotCamera.pick(pose, px, py)` 拿 `SurfaceHit(u, v, point, normal)` → `CarrotGeometry.uvAt(v, u·360)` 转纹理 uv → `PeelMask.stamp(u, v)` |
-| 笔刷 | `PeelMask.stamp` 内椭圆距离 `d`，累加 `(1−d)^1.5 × BRUSH_STRENGTH(0.55)`，`accumulate()` 维护侧面带已削计数（阈值 `0.35`）与脏矩形；指数 `1.5` 是**写死在 `stamp()` 里的字面量** |
-| 覆盖率 | 侧面带 `v ∈ [0.03, 0.97]` = 360 行 × 512 列 = 184,320 texel；`COVERAGE_COMPLETE = 0.96`；渲染侧 `PEEL_EDGE_LO = 0.34` / `PEEL_EDGE_HI = 0.50` 把掩码值映射成"露多少果肉" |
+| 笔刷 | `PeelMask.stamp` 内椭圆距离 `d`，累加 `(1−d)^1.5 × BRUSH_STRENGTH(0.55)`，`accumulate()` 维护侧面带已削计数（阈值 `0.50`，2026-12-24 重定标，原 0.35；见 D0）与脏矩形；指数 `1.5` 是**写死在 `stamp()` 里的字面量** |
+| 覆盖率 | 侧面带 `v ∈ [0.03, 0.97]` = 360 行 × 512 列 = 184,320 texel；`COVERAGE_COMPLETE = 1.0`（2026-12-24 重定标，原 0.96；见 D0）；渲染侧 `PEEL_EDGE_LO = 0.34` / `PEEL_EDGE_HI = 0.50` 把掩码值映射成"露多少果肉" |
 | 音效 | `SandSynth`（纯 Kotlin）单路：白噪声 → 二阶带通（`f = 1200 + 2200·v`、`Q = 0.9`）→ 6ms 起音 / 55ms 释音 + 12Hz 抖动；`SandAudioPlayer` 在写线程每 10ms 写 441 帧，音量 `0.25..0.9 × 系统媒体音量` |
 | 震动 | `Haptics.tryVibrate(nowMs)`：`shouldFire` 节流 50ms、`createOneShot(15ms, DEFAULT_AMPLITUDE)`，由"本段新增已削 texel > 0"直接触发 |
 | 皮屑 | `PeelSheet3D.spawn(x,y,z)`：一次削除 1 片，弧长 `0.20–0.30` 世界单位、宽 `0.044–0.054`，重力/自转/阶梯槽位落地堆叠 |
@@ -32,7 +44,7 @@
 3. 皮断裂：按速度 × 硬度判定，成 2 片，**对削除量零影响**。
 4. 音效三层（摩擦 / 硬度 / 事件）与震动三档，且 1 秒占空比 ≤200ms、长滑自动稀疏化。
 5. 静音与震动两个独立开关，持久化，默认「不静音 / 开震动」。
-6. 笔刷外缘放缓，中心与覆盖率口径一字不动，完成时间仍落在 24–32s。
+6. 笔刷外缘放缓，中心与覆盖率口径一字不动；完成协议（100%）刀数落在 40–160 刀，固定横划协议 45 秒内推到 ≥0.96（见 D0）。
 7. 全部判据可量化：JVM 单测直接断言数值，真机由 `tools/feelcheck.sh` 一条命令判定。
 
 **Non-Goals**
@@ -130,9 +142,9 @@ delta = (1 − d)^BRUSH_FALLOFF_EXPONENT × BRUSH_STRENGTH × (1 − RESISTANCE_
 
 `RESISTANCE_PEEL_DROP = 0.30`：`h = 0.90` 时乘子 0.73，`h = 0.10`（全身基线）时 0.97。
 
-**为什么敢动 `BRUSH_STRENGTH` 的乘子**：完成判定的可达性依赖"边缘 texel 能被反复累加到 0.35"，而结节只覆盖 4 个约 21.6°×0.05v 的椭圆小块（占侧面带面积 `4 × π × 0.030 × 0.025 / 0.94 = 1.0%`），且掩码值**饱和在 1.0**，多划两遍就补回来。
+**为什么敢动 `BRUSH_STRENGTH` 的乘子**：完成判定的可达性依赖"边缘 texel 能被反复累加到 0.50"（2026-12-24 重定标），而结节只覆盖 4 个约 21.6°×0.05v 的椭圆小块（占侧面带面积 `4 × π × 0.030 × 0.025 / 0.94 = 1.0%`），且掩码值**饱和在 1.0**，多划两遍就补回来。
 
-**可达性由测试兜底（不是靠推理）**：`PeelEngineTest` 新增用例——把硬度固定为 1.0（最坏情况），按"覆盖全部 u（每 6° 一列）× 全部 v（每 0.02 一行）× 3 遍"的协议落笔，断言 `coverage ≥ 0.96`。若这条红了，说明阻力吃掉了可达性，必须先降 `RESISTANCE_PEEL_DROP`。
+**可达性由测试兜底（不是靠推理）**：`PeelEngineTest` 新增用例——把硬度固定为 1.0（最坏情况），按"覆盖全部 u（每 6° 一列）× 全部 v（每 0.02 一行）× 3 遍"的协议落笔，断言 `coverage ≥ 1.0`（100% 口径）。若这条红了，说明阻力吃掉了可达性，必须先降 `RESISTANCE_PEEL_DROP`。
 
 ### D5 断皮：阈值随硬度递减，且**零惩罚**
 
@@ -200,13 +212,13 @@ plan(nowMs, tier, continuous):
 | 0 | 1.000 | 1.000 | 1.00× | 中心**不变**（0.55） |
 | 0.5 | 0.354 | 0.435 | 1.23× | 中段小幅提升 |
 | 0.75 | 0.125 | 0.190 | 1.52× | |
-| 0.9 | 0.032 | 0.063 | 2.00× | 单次 0.0174 → 0.0347；**12 次到 0.35，6 次仍不到** |
+| 0.9 | 0.032 | 0.063 | 2.00× | 单次 0.0174 → 0.0347；**16 次到 0.50（≈0.52），12 次仍不到（≈0.41）** |
 
 **为什么不是 1.0**：`d = 0.5` 处变成 0.55（1.55×），笔刷整体有效面积涨得太多，按面积积分估算覆盖率上涨会快 ~25%，完成时间可能掉到 20s 以下，且"一擦就掉一片"会削弱"越准越快"的成就感。1.2 是"外缘翻倍、中段 +23%"的折中。
 
-**覆盖率口径为什么不会乱**：`CELL_PEELED_THRESHOLD`(0.35) 与 `PEEL_EDGE_LO/HI`(0.34/0.50) 一个字没改，改的只是掩码值增长的**速度**。渲染看到的仍是同一个 `smoothstep(0.34, 0.50, mask)`，因此"算作已削"与"看着露果肉"的对应关系不变；变的是"同一段轨迹留下的软边界略微变宽"，这在此前需求里是被允许的方向（要求是"过渡宽度 ≥1 个网格宽、单调渐变"，放宽只会更宽更软）。
+**覆盖率口径为什么不会乱**：`CELL_PEELED_THRESHOLD`(0.50，2026-12-24 重定标；原 0.35) 与 `PEEL_EDGE_LO/HI`(0.34/0.50) 关系没变（两者严格相等），改的只是掩码值增长的**速度**。渲染看到的仍是同一个 `smoothstep(0.34, 0.50, mask)`，因此"算作已削"与"看着露果肉"的对应关系不变；变的是"同一段轨迹留下的软边界略微变宽"，这在此前需求里是被允许的方向（要求是"过渡宽度 ≥1 个网格宽、单调渐变"，放宽只会更宽更软）。
 
-**守卫**：固定协议完成时间 24–32s、遍数 20–28 遍（基线 28s / 24 遍）。越界先调 `RESISTANCE_PEEL_DROP`，再考虑回到 1.5；**禁止**动两个阈值。
+**守卫（2026-12-24 重定标，见 D0）**：完成协议（混合竖/斜/横划）40–160 刀到 100%（实测 64 / 64 / 102 刀）；固定 6 行横划协议首笔到 `coverage ≥ 0.96` ≤45 秒（实测 35.9 秒）。越界先调 `RESISTANCE_PEEL_DROP`，再考虑回到 1.5；**禁止**动 `COVERAGE_COMPLETE` / `CELL_PEELED_THRESHOLD` 或放宽爬升判据。
 
 ### D9 开关：独立 store，复用"注入 store + commit"这套模式
 
@@ -233,8 +245,8 @@ ANDROID_HOME="$HOME/Library/Android/sdk" tools/feelcheck.sh
 做四件事，全过退出码 0、任一不过退出码 1 并打印 `FAIL <判据> 实测=… 期望=…`：
 
 1. `./gradlew testDebugUnitTest`（JVM 层：`NoduleFieldTest` / `TearModelTest` / `HapticPlannerTest` / `PeelSettingsTest` / `PeelFeelTest` + 既有 84 条）；
-2. 装机并启动，用 `adb shell input swipe` 跑固定协议：**慢划 8 次**（`duration=900`，期望不离断）、**快划 8 次**（`duration=120`，期望断裂）、**结节区定点划 6 次**（期望 `h ≥ 0.85` 且 `tier=NODULE`）；
-3. 解析 `adb logcat -d -s PEEL`，逐项判定：`tear=1 pieces=2` 出现次数 ≥6、慢划段 `tear=0`、`h` 峰值 ≥0.85、`hapticMsWindow` 每秒 ≤200、`coverage` 单调不减、完成时间 24–32s；
+2. 装机并启动，用 `adb shell input swipe` 依次跑：**完成协议**（混合竖/斜/横划，到 `advance=` 停）、**固定横划爬升回归**（6 行 × 8 遍）、**冷启动后**慢划 8 次（`duration=900`，期望不裂断）、快划 8 次（`duration=120`，期望断裂）、**结节区定点划**（期望 `h ≥ 0.85` 且 `tier=NODULE`）；开关点击后在「静音 + 关震动」下再跑一遍完成协议；
+3. 解析 `adb logcat -d -s PEEL`，逐项判定：完成协议 40–160 刀到 100%（`advance=` 出现、`coverage=1.000`）、固定横划首笔到 `coverage ≥ 0.96` ≤45 秒、`tear=1 pieces=2` 出现次数 ≥6、慢划段 `tear=0`、`h` 峰值 ≥0.85、`hapticMsWindow` 每秒 ≤200、`coverage` 单调不减；
 4. `adb shell dumpsys gfxinfo com.carrot.peeler framestats` 取帧时间中位数 ≤16.7ms。
 
 **为什么用 logcat 而不是截图**：这些判据是**时序量**（断没断、几片、占空比），截图取不到；视觉判据（结节不破坏轮廓、HUD 两行开关）由 `tools/lookcheck.py` + 截图另行判定，两者互补。
@@ -262,7 +274,7 @@ ANDROID_HOME="$HOME/Library/Android/sdk" tools/feelcheck.sh
 
 | 风险 | 概率 | 缓解 |
 |---|---|---|
-| 容错放宽导致完成时间掉出 24–32s | 中 | 规格把区间写成硬判据，`feelcheck` 直接判；越界先调 `RESISTANCE_PEEL_DROP`，禁止动阈值 |
+| 容错放宽导致完成刀数掉出 40–160 刀 / 固定横划爬升过快过慢 | 中 | 规格把区间写成硬判据，`feelcheck` 直接判；越界先调 `RESISTANCE_PEEL_DROP`，禁止动阈值或放宽判据 |
 | 4 个结节破坏轮廓判据（长径比 / 4%–99% 宽度表） | 中 | 幅度上限 1.2%、叠加后 ≤3%；任务里强制跑 `tools/lookcheck.py` 九项回归 |
 | 硬度逐 texel 采样拖慢 stamp 循环 | 低 | 每 texel 仅 4 个结节的距离比较；帧时间判据由 `gfxinfo` 兜底 |
 | MIUI 忽略 amplitude，三档退化为三档时长 | 高 | 验收记录写明实测；不因此改需求；若完全无差别，后续再评估波形序列 |
@@ -275,8 +287,8 @@ ANDROID_HOME="$HOME/Library/Android/sdk" tools/feelcheck.sh
 
 | 常量 | 值 | 位置 |
 |---|---|---|
-| `COVERAGE_COMPLETE` | 0.96 | `peel/PeelTuning.kt` |
-| `CELL_PEELED_THRESHOLD` | 0.35 | 同上 |
+| `COVERAGE_COMPLETE` | 1.0（现行口径，由 `fix-peel-completion-accuracy` 收敛；本变更不得回退到 0.96） | `peel/PeelTuning.kt` |
+| `CELL_PEELED_THRESHOLD` | 0.50（同上；须与 `PEEL_EDGE_HI` 相等） | 同上 |
 | `BRUSH_RADIUS_THETA_DEG` | 20 | 同上 |
 | `BRUSH_RADIUS_V_RATIO` | 0.114 | 同上 |
 | `BRUSH_STRENGTH` | 0.55 | 同上 |

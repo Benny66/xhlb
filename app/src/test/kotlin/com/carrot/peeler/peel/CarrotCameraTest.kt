@@ -152,46 +152,48 @@ class CarrotCameraTest {
         assertNotNull("顶端极点未命中", topHit)
         assertTrue("顶端命中 v=${topHit!!.v} 不在 [0, 0.04]", topHit.v in 0f..0.04f)
 
+        // 末端圆头：极点是针尖（射线与其相切，数值上不构成穿越），取尾帽 10° 纬圈上的点探测
+        val latitude = 10f * (PI.toFloat() / 180f)
+        val tipRadius = CarrotGeometry.profile(1f)
         val bottom = Point3(
             CarrotGeometry.bendOffset(1f),
-            -CarrotGeometry.halfLength - CarrotGeometry.tipCapHeight,
-            0f,
+            -CarrotGeometry.halfLength - CarrotGeometry.tipCapHeight * sin(latitude),
+            tipRadius * cos(latitude),
         )
         val bottomScreen = camera.project(pose, bottom.x, bottom.y, bottom.z)
         val bottomHit = camera.pick(pose, bottomScreen[0], bottomScreen[1])
-        assertNotNull("末端极点未命中", bottomHit)
+        assertNotNull("末端尾帽未命中", bottomHit)
         assertTrue("末端命中 v=${bottomHit!!.v} 不在 [0.96, 1]", bottomHit.v in 0.96f..1f)
     }
 
-    /** 末端命中点到轴线 ≥ 20% 最粗处半径：钝圆，不是针尖。 */
+    /**
+     * 末端是**细尾**（spec 形体第 2 条：`v = 1` 半径 0.05±0.02、尾尖帽高 0.12±0.02）：
+     * 尾帽仍可被拾取（命中 `v ∈ [0.96, 1]`），且命中点到轴线距离不超过尾端半径（不是粗钝口）。
+     */
     @Test
-    fun pickHitsBluntTipAtBottom() {
+    fun pickHitsThinTailAtBottom() {
         val pose = CarrotPose()
-        val latitude = 10f * (PI.toFloat() / 180f)
         val tipRadius = CarrotGeometry.profile(1f)
-        val ringRadius = tipRadius * cos(latitude)
-        // θ = 90° 侧（正对镜头），避免在轮廓线上取点
+        assertTrue("尾端半径 $tipRadius 不在 [0.03, 0.07]", tipRadius in 0.03f..0.07f)
+        val latitude = 10f * (PI.toFloat() / 180f)
         val x = CarrotGeometry.bendOffset(1f)
         val y = -CarrotGeometry.halfLength - CarrotGeometry.tipCapHeight * sin(latitude)
-        val z = ringRadius
+        val z = tipRadius * cos(latitude)
         val screen = camera.project(pose, x, y, z)
         val hit = camera.pick(pose, screen[0], screen[1])
-        assertNotNull("末端圆头未命中", hit)
+        assertNotNull("末端细尾未命中", hit)
         val h = hit!!
         val dx = h.point.x - CarrotGeometry.bendOffset(1f)
         val distance = sqrt(dx * dx + h.point.z * h.point.z)
-        assertTrue(
-            "末端命中点到轴线距离 $distance 小于最粗处的 20%（读作针尖）",
-            distance >= 0.20f * CarrotGeometry.MAX_RADIUS,
-        )
+        assertTrue("末端命中点到轴线距离 $distance 超过尾端半径 $tipRadius（读作钝口）", distance <= tipRadius + 0.01f)
+        assertTrue("末端命中 v=${h.v} 不在 [0.96, 1]", h.v in 0.96f..1f)
     }
 
     /**
-     * 相机距离按 D2.3 末尾的**非对称取景**公式；量出来的屏幕长径比落在 3.10–3.50（模型值 3.24），
-     * 且整根纵向跨度占屏高 **70% ± 3%**（spec 的「占屏高」判据）。
+     * 相机取景按新资产（含缨叶）包围盒：`d = (frameHalf/0.70)/tan(17.5°)`、`lookAtY = (上伸−下伸)/2`；
+     * 整根（含缨）占屏高 ∈ [0.66, 0.74]、橙色柱身占屏高 ≥0.42、柱身长径比 ∈ [3.20, 3.45]。
      *
-     * 模型上下不对称（上伸 3.39 / 下伸 3.09），按 `halfExtentY` 对称取景只能装下 95.6%
-     * → 整根只占屏 **66.9%**，低于 67% 的下限。抬注视点 `lookAtY = +0.150` 后才真的 70%。
+     * 上伸 6.0765（缨叶最高点）/ 下伸 3.22（尾尖），`frameHalf = 4.648`、`lookAtY = +1.428`。
      */
     @Test
     fun cameraDistanceFramesSpecAspectRatio() {
@@ -201,26 +203,31 @@ class CarrotCameraTest {
         assertEquals("注视点纵坐标", CarrotGeometry.lookAtY, camera.cameraY, 1e-4f)
 
         val pose = CarrotPose()
-        // 上端取**蒂盘顶点**（轮廓最高点），下端取末端半球底 —— 这才是「整根」的纵向跨度
-        val topScreen = camera.project(
-            pose,
-            CarrotGeometry.bendOffset(0f),
-            CarrotGeometry.halfExtentY,
-            0f,
-        )
-        val bottomScreen = camera.project(
-            pose,
-            CarrotGeometry.bendOffset(1f),
-            -CarrotGeometry.bottomExtent,
-            0f,
-        )
-        val vertical = abs(bottomScreen[1] - topScreen[1])
-        val coverage = vertical / height.toFloat()
-        assertTrue("整根占屏高 $coverage 不在 0.67–0.73", coverage in 0.67f..0.73f)
+        // 整根（含缨）占屏高：把打包网格全部顶点投影，取纵向跨度
+        val mesh = CarrotGeometry.mesh
+        val floats = mesh.vertexFloats()
+        var top = Float.MAX_VALUE
+        var bottom = -Float.MAX_VALUE
+        var i = 0
+        while (i < mesh.vertexCount) {
+            val base = i * CarrotMeshAsset.FLOATS_PER_VERTEX
+            val screen = camera.project(pose, floats.get(base), floats.get(base + 1), floats.get(base + 2))
+            if (screen[1] < top) top = screen[1]
+            if (screen[1] > bottom) bottom = screen[1]
+            i++
+        }
+        val coverage = (bottom - top) / height.toFloat()
+        assertTrue("整根（含缨）占屏高 $coverage 不在 [0.66, 0.74]", coverage in 0.66f..0.74f)
+
+        // 橙色柱身：顶端帽顶（3.10+0.29）到尾尖（−3.10−0.12）= 6.61
+        val columnTop = camera.project(pose, CarrotGeometry.bendOffset(0f), CarrotGeometry.halfLength + CarrotGeometry.topCapHeight, 0f)[1]
+        val columnBottom = camera.project(pose, CarrotGeometry.bendOffset(1f), -CarrotGeometry.halfLength - CarrotGeometry.tipCapHeight, 0f)[1]
+        val column = (columnBottom - columnTop) / height.toFloat()
+        assertTrue("橙色柱身占屏高 $column < 0.42", column >= 0.42f)
 
         var leftmost = Float.MAX_VALUE
         var rightmost = -Float.MAX_VALUE
-        var i = 0
+        i = 0
         while (i <= 200) {
             val v = i / 200f
             val centerX = CarrotGeometry.bendOffset(v)
@@ -233,8 +240,8 @@ class CarrotCameraTest {
             i++
         }
         val horizontal = rightmost - leftmost
-        val ratio = vertical / horizontal
-        assertTrue("屏幕长径比 $ratio 不在 3.10–3.50", ratio in 3.10f..3.50f)
+        val ratio = ((columnBottom - columnTop)) / horizontal
+        assertTrue("屏幕长径比 $ratio 不在 [3.20, 3.45]", ratio in 3.20f..3.45f)
     }
 
     /** 取某个 v 的环在屏幕上的横向范围与纵坐标（供轮廓相关用例复用）。 */
@@ -255,109 +262,73 @@ class CarrotCameraTest {
     }
 
     /**
-     * **屏幕轮廓剖面的六条形体闸门**（design D2.1 / D2.4 / D2.5，任务 2.3 / 5.3 的可判定版）。
+     * **屏幕轮廓剖面的新资产闸门**（spec「轮廓九项按新资产口径通过」，仅橙色柱身、缨叶不计）。
      *
-     * 这里不取像素，而是把解析轮廓（柱身两侧 + 顶端椭圆帽 + 末端半球 + 蒂盘圆柱）
-     * 逐点用**同一个 [CarrotCamera]** 投影，再按行取宽度——与真机截图逐行扫轮廓
-     * （`R − B > 45` 取左右边界）量的是同一件事，差别只有抗锯齿那几个像素。
-     * 真机截图闸门仍然必须做（颜色与光照只能看图），但形体这六个数先在这里锁死，
-     * 免得「参数全绿而眼睛说不像」的老路重演。
+     * 这里不取像素：用打包解析表 + 顶/尾帽形状逐点投影，再按行取宽度 —— 与真机截图逐行扫
+     * 橙色轮廓量的是同一件事，差别只有抗锯齿那几个像素。真机截图的轮廓九项在 lookcheck v2 里再量一次。
      */
     @Test
     fun silhouetteMatchesShapeGates() {
         val pose = CarrotPose()
-        val samples = ArrayList<FloatArray>(4096)
-        fun add(x: Float, y: Float, z: Float) {
+        val screenPoints = ArrayList<FloatArray>(8192)
+        fun addPoint(x: Float, y: Float, z: Float) {
             val screen = camera.project(pose, x, y, z)
-            if (screen[0].isFinite() && screen[1].isFinite()) samples.add(screen)
+            if (screen[0].isFinite() && screen[1].isFinite()) screenPoints.add(screen)
         }
 
-        // 柱身两侧（θ = 0 / 180，屏幕上就是左右轮廓）
+        // 柱身两侧（θ = 0 / 180 在屏幕左右轮廓）
         var i = 0
         while (i <= 2000) {
             val v = i / 2000f
             val center = CarrotGeometry.bendOffset(v)
             val radius = CarrotGeometry.halfWidthAt(v)
             val y = CarrotGeometry.axisY(v)
-            add(center + radius, y, 0f)
-            add(center - radius, y, 0f)
+            addPoint(center + radius, y, 0f)
+            addPoint(center - radius, y, 0f)
             i++
         }
-        // 顶端椭圆帽 + 蒂盘（半径按圈剖面给到最大处）
+        // 顶端圆肩：切面半径 profile(0) → 平顶切面半径（资产实读 3.3898 处 0.327），高 topCapHeight
         val r0 = CarrotGeometry.profile(0f)
+        val rTopFlat = 0.3272f
         i = 0
         while (i <= 600) {
-            val a = (i / 600f) * (PI.toFloat() / 2f)
-            val y = CarrotGeometry.halfLength + CarrotGeometry.topCapHeight * sin(a)
-            val radius = r0 * cos(a)
-            add(CarrotGeometry.bendOffset(0f) + radius, y, 0f)
-            add(CarrotGeometry.bendOffset(0f) - radius, y, 0f)
+            val t = i / 600f
+            val y = CarrotGeometry.halfLength + CarrotGeometry.topCapHeight * t
+            val radius = r0 + (rTopFlat - r0) * t
+            addPoint(CarrotGeometry.bendOffset(0f) + radius, y, 0f)
+            addPoint(CarrotGeometry.bendOffset(0f) - radius, y, 0f)
             i++
         }
-        // 蒂盘：A→B 直壁（半径 Rs）、B→C 收口、C→D 穹顶
-        val rs = CarrotMeshBuilder.STEM_SHAFT_BASE_RADIUS
-        val capApexY = CarrotGeometry.halfLength + CarrotGeometry.topCapHeight
-        val stemA = capApexY - CarrotMeshBuilder.STEM_BURY_DEPTH
-        val stemB = stemA + CarrotMeshBuilder.STEM_SHAFT_HEIGHT
-        val stemC = stemB + CarrotMeshBuilder.STEM_TAPER_HEIGHT
-        val stemD = stemC + CarrotMeshBuilder.STEM_DOME_HEIGHT
-        i = 0
-        while (i <= 200) {
-            val y = stemA + (stemB - stemA) * i / 200f
-            add(rs, y, 0f)
-            add(-rs, y, 0f)
-            i++
-        }
-        i = 0
-        while (i <= 200) {
-            val t = i / 200f
-            val radius = rs + (rs * CarrotMeshBuilder.STEM_TOP_RADIUS_RATIO - rs) * t
-            val y = stemB + (stemC - stemB) * t
-            add(radius, y, 0f)
-            add(-radius, y, 0f)
-            i++
-        }
-        i = 0
-        while (i <= 200) {
-            val t = i / 200f
-            val radius = rs * CarrotMeshBuilder.STEM_TOP_RADIUS_RATIO * cos(t * (PI.toFloat() / 2f))
-            add(radius, stemC + (stemD - stemC) * t, 0f)
-            add(-radius, stemC + (stemD - stemC) * t, 0f)
-            i++
-        }
-        // 末端**超椭圆钝口**（spec 第 7 条）：`r(s) = r1·(1 − s^3.5)^0.5`、`y = −L − 0.32·s`。
-        // 上一轮这里是「与端点半径等高的半球」（`r1·cos(a)`），它在最后 15% 高度里收得太快。
+        // 末端细尾：半径 profile(1) 收敛到尾尖，高 tipCapHeight
         val r1 = CarrotGeometry.profile(1f)
         i = 0
-        while (i <= 2000) {
-            val s = i / 2000f
-            val y = -CarrotGeometry.halfLength - CarrotGeometry.tipCapHeight * s
-            val radius = r1 * (1f - s.pow(PeelTuning.TIP_CAP_EXPONENT)).pow(0.5f)
-            add(CarrotGeometry.bendOffset(1f) + radius, y, 0f)
-            add(CarrotGeometry.bendOffset(1f) - radius, y, 0f)
+        while (i <= 600) {
+            val t = i / 600f
+            val y = -CarrotGeometry.halfLength - CarrotGeometry.tipCapHeight * t
+            val radius = r1 * (1f - t)
+            addPoint(CarrotGeometry.bendOffset(1f) + radius, y, 0f)
+            addPoint(CarrotGeometry.bendOffset(1f) - radius, y, 0f)
             i++
         }
 
         var topY = Float.MAX_VALUE
         var bottomY = -Float.MAX_VALUE
-        for (point in samples) {
+        for (point in screenPoints) {
             topY = min(topY, point[1])
             bottomY = max(bottomY, point[1])
         }
         val totalHeight = bottomY - topY
 
-        // 按行建「左右边界」，再按深度取宽度（与真机逐行扫轮廓同法）
         val rows = 2048
         val left = FloatArray(rows) { Float.MAX_VALUE }
         val right = FloatArray(rows) { -Float.MAX_VALUE }
-        for (point in samples) {
+        for (point in screenPoints) {
             var row = (((point[1] - topY) / totalHeight) * (rows - 1)).toInt()
             if (row < 0) row = 0
             if (row > rows - 1) row = rows - 1
             left[row] = min(left[row], point[0])
             right[row] = max(right[row], point[0])
         }
-        // 空行用相邻行补齐（轮廓是连续的，不会真的出现空洞）
         var lastLeft = left[0]
         var lastRight = right[0]
         for (row in 0 until rows) {
@@ -370,12 +341,12 @@ class CarrotCameraTest {
             }
         }
 
+        val widths = FloatArray(rows) { right[it] - left[it] }
         var maxWidth = 0f
         var widestRow = 0
         for (row in 0 until rows) {
-            val width = right[row] - left[row]
-            if (width > maxWidth) {
-                maxWidth = width
+            if (widths[row] > maxWidth) {
+                maxWidth = widths[row]
                 widestRow = row
             }
         }
@@ -383,7 +354,7 @@ class CarrotCameraTest {
             var row = (depth * (rows - 1)).toInt()
             if (row < 0) row = 0
             if (row > rows - 1) row = rows - 1
-            return (right[row] - left[row]) / maxWidth
+            return widths[row] / maxWidth
         }
 
         val widestDepth = widestRow.toFloat() / (rows - 1)
@@ -392,34 +363,68 @@ class CarrotCameraTest {
         val width12 = widthAtDepth(0.12f)
         val width25 = widthAtDepth(0.25f)
         val width95 = widthAtDepth(0.95f)
-        val width98 = widthAtDepth(0.98f)
-        val tipRing = 2f * r1 / (2f * CarrotGeometry.MAX_RADIUS)
+        val width99 = widthAtDepth(0.99f)
         val coverage = totalHeight / height.toFloat()
         val aspectRatio = totalHeight / maxWidth
 
         println(
             (
-                "[silhouette] coverage=%.4f aspect=%.3f widestDepth=%.4f w4=%.3f w6=%.3f w12=%.3f " +
-                    "w25=%.3f w95=%.3f w98=%.3f tipRing=%.3f stemWidth=%.3f stemTopOverBottom=%.2f"
+                "[silhouette] bodyCov=%.4f aspect=%.3f widestDepth=%.4f w4=%.3f w6=%.3f w12=%.3f " +
+                    "w25=%.3f w95=%.3f w99=%.3f"
                 ).format(
                 coverage, aspectRatio, widestDepth, width4, width6, width12, width25,
-                width95, width98, tipRing,
-                widthAtDepth(0.02f), widthAtDepth(0.005f) / widthAtDepth(0.035f),
+                width95, width99,
             ),
         )
 
-        assertTrue("整根占屏高 $coverage 不在 0.67–0.73", coverage in 0.67f..0.73f)
-        assertTrue("屏幕长径比 $aspectRatio 不在 3.10–3.50", aspectRatio in 3.10f..3.50f)
-        assertTrue("最粗点深度 $widestDepth 不在 0.15–0.28", widestDepth in 0.15f..0.28f)
-        // 四点宽度曲线（spec 第 8 条，MUST 全中）：宽度必须「快速升起后转平」。
-        // 上一轮的三条闸门（6% ≤0.62、12% ≤0.78）是**反号**的——它们把「锥尖」判成合规。
-        assertTrue("4% 深度处宽度 $width4 < 0.70（切面在 4% 内没被读到「接近满宽的盘」= 锥尖）", width4 >= 0.70f)
-        assertTrue("6% 深度处宽度 $width6 不在 [0.72, 0.88]", width6 in 0.72f..0.88f)
-        assertTrue("12% 深度处宽度 $width12 不在 [0.86, 0.96]（<0.86 = 慢升 = 球肩）", width12 in 0.86f..0.96f)
-        assertTrue("25% 深度处宽度 $width25 < 0.96（肩膀在 25% 深度前还没转平）", width25 >= 0.96f)
-        // 末端（spec 第 7 条）：95% ≥0.30、99% ≥0.22。上一轮 0.292 / 0.174 读作尖尾。
-        assertTrue("95% 深度处宽度 $width95 < 0.30（末端太尖）", width95 >= 0.30f)
-        assertTrue("98% 深度处宽度 $width98 < 0.22（末端太尖）", width98 >= 0.22f)
+        // 橙色柱身占屏高 ≥0.42、长径比 [3.20, 3.45]、最粗点深度 [13%, 24%]
+        assertTrue("橙色柱身占屏高 $coverage < 0.42", coverage >= 0.42f)
+        assertTrue("屏幕长径比 $aspectRatio 不在 [3.20, 3.45]", aspectRatio in 3.20f..3.45f)
+        assertTrue("最粗点深度 $widestDepth 不在 [0.13, 0.24]", widestDepth in 0.13f..0.24f)
+        assertTrue("4% 深度处宽度 $width4 < 0.72", width4 >= 0.72f)
+        assertTrue("6% 深度处宽度 $width6 不在 [0.75, 0.92]", width6 in 0.75f..0.92f)
+        assertTrue("12% 深度处宽度 $width12 不在 [0.88, 0.99]", width12 in 0.88f..0.99f)
+        assertTrue("25% 深度处宽度 $width25 < 0.95", width25 >= 0.95f)
+        assertTrue("95% 深度处宽度 $width95 < 0.08", width95 >= 0.08f)
+        assertTrue("99% 深度处宽度 $width99 < 0.025", width99 >= 0.025f)
+
+        // 末端 5% 严格递减（95%→100% 每 1% 一格）
+        var previous = widthAtDepth(0.95f)
+        var depth = 0.96f
+        while (depth <= 1.0f) {
+            val current = widthAtDepth(depth)
+            assertTrue("末端 5% 没严格递减：depth=$depth $previous -> $current", current < previous)
+            previous = current
+            depth += 0.01f
+        }
+
+        // 全剖面单峰：最粗点之前非递减、之后非递增（允许 0.5px 量化抖动）
+        var row = 0
+        while (row < widestRow) {
+            assertTrue("最粗点之前宽度回落 row=$row", widths[row + 1] >= widths[row] - 0.5f)
+            row++
+        }
+        while (row < rows - 1) {
+            assertTrue("最粗点之后宽度回升 row=$row", widths[row + 1] <= widths[row] + 0.5f)
+            row++
+        }
+
+        // 整根（含缨叶、冠基）占屏高 ∈ [0.66, 0.74]
+        val mesh = CarrotGeometry.mesh
+        val floats = mesh.vertexFloats()
+        var topAll = Float.MAX_VALUE
+        var bottomAll = -Float.MAX_VALUE
+        var k = 0
+        while (k < mesh.vertexCount) {
+            val base = k * CarrotMeshAsset.FLOATS_PER_VERTEX
+            val screen = camera.project(pose, floats.get(base), floats.get(base + 1), floats.get(base + 2))
+            if (screen[1] < topAll) topAll = screen[1]
+            if (screen[1] > bottomAll) bottomAll = screen[1]
+            k++
+        }
+        val fullCoverage = (bottomAll - topAll) / height.toFloat()
+        println("[silhouette] wholeWithLeaves=%.4f".format(fullCoverage))
+        assertTrue("整根（含缨）占屏高 $fullCoverage 不在 [0.66, 0.74]", fullCoverage in 0.66f..0.74f)
     }
 
     private companion object {
@@ -429,6 +434,7 @@ class CarrotCameraTest {
          * 3D 里「正落在轮廓线上」的射线是严格切线，数值上不构成一次穿越；取内侧 2px
          * （≈ 半径的 0.8%，对应 `|N·V| ≈ 0.126`）才是「轮廓处」的可判定读法。
          */
-        const val SILHOUETTE_INSET_PX = 2f
+        // 新取景下 1 单位 = 204px（旧 207px），1px 内缩 ≈ 0.28°，|N·V| ≈ 0.11 < 0.15
+        const val SILHOUETTE_INSET_PX = 1f
     }
 }

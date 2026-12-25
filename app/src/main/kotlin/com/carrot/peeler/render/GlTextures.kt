@@ -38,14 +38,31 @@ object GlTextures {
     var lastMaskUploadRect: IntArray? = null
         private set
 
-    /** 上传一张 asset 里的 2D 贴图，返回纹理句柄。解码失败直接抛异常。 */
-    fun uploadFromAsset(assets: AssetManager, assetName: String): Int {
+    /**
+     * 上传一张 asset 里的 2D 贴图，返回纹理句柄。解码失败直接抛异常。
+     *
+     * @param wrapS 横向 wrap（表皮 / 果肉 / 法线 / 粗糙度 = `REPEAT`；缨叶图集 = `CLAMP_TO_EDGE`）
+     * @param wrapT 纵向 wrap（始终 `CLAMP_TO_EDGE`）
+     * @param unpremultiplied 缨叶（RGBA 图集）必须 true：默认解码会把 RGB 预乘 alpha，
+     *   边缘像素在 alpha 裁切后变成发暗的黑边。
+     */
+    fun uploadFromAsset(
+        assets: AssetManager,
+        assetName: String,
+        wrapS: Int = GLES30.GL_REPEAT,
+        wrapT: Int = GLES30.GL_CLAMP_TO_EDGE,
+        unpremultiplied: Boolean = false,
+    ): Int {
         val ids = IntArray(1)
         GLES30.glGenTextures(1, ids, 0)
         val id = ids[0]
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, id)
 
-        val bitmap = assets.open(assetName).use { BitmapFactory.decodeStream(it) }
+        val options = BitmapFactory.Options().apply {
+            inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+            inPremultiplied = !unpremultiplied
+        }
+        val bitmap = assets.open(assetName).use { BitmapFactory.decodeStream(it, null, options) }
             ?: error("无法解码 assets/$assetName")
         GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bitmap, 0)
         val width = bitmap.width
@@ -53,12 +70,8 @@ object GlTextures {
         bitmap.recycle()
         GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
 
-        GLES30.glTexParameteri(
-            GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_REPEAT,
-        )
-        GLES30.glTexParameteri(
-            GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE,
-        )
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, wrapS)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, wrapT)
         GLES30.glTexParameteri(
             GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR,
         )

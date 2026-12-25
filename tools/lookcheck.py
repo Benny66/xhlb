@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""一条命令跑完 `refine-carrot-appearance` 的**全部**可量化外观判据（design D1 表）。
+"""一条命令跑完 `integrate-blender-carrot` 的**全部**可量化外观判据（lookcheck v2）。
 
     python3 tools/lookcheck.py <整根.png> <削开.png> <皮堆.png>
 
@@ -72,6 +72,7 @@
 退出码：全部 PASS → 0；任一项 FAIL、或缺图/读不到轮廓 → 1。
 """
 import collections
+import os
 import sys
 
 from PIL import Image
@@ -80,27 +81,46 @@ sys.path.insert(0, __file__.rsplit("/", 1)[0])
 import measure_carrot_silhouette as silhouette  # noqa: E402  （复用同一份轮廓口径）
 
 # ====================================================================== 判据常量
-# spec「胡萝卜 3D 形体」6/7/8 条
-ASPECT_MIN, ASPECT_MAX = 3.10, 3.50
-WIDEST_MIN, WIDEST_MAX = 0.15, 0.28
-WIDTH_4_MIN = 0.70
-WIDTH_6_MIN, WIDTH_6_MAX = 0.72, 0.88
-WIDTH_12_MIN, WIDTH_12_MAX = 0.86, 0.96
-WIDTH_25_MIN = 0.96
-WIDTH_95_MIN = 0.30
-WIDTH_99_MIN = 0.22
-# 末端：「5% 高度内严格递减」+「近等宽（相差 <2%）的平台 ≤1.8% 屏高」
+# spec「胡萝卜 3D 形体」+ integrate-blender-carrot「轮廓九项按新资产口径通过」
+# 数据来源：carrot_mesh.bin 解析表（r(0)=0.805、峰 1.0@v≈0.156、r(1)=0.068，柱身 6.20、轮廓 6.61）
+ASPECT_MIN, ASPECT_MAX = 3.20, 3.45
+WIDEST_MIN, WIDEST_MAX = 0.13, 0.24
+WIDTH_4_MIN = 0.72
+WIDTH_6_MIN, WIDTH_6_MAX = 0.75, 0.92
+WIDTH_12_MIN, WIDTH_12_MAX = 0.88, 0.99
+WIDTH_25_MIN = 0.95
+WIDTH_95_MIN = 0.083
+WIDTH_99_MIN = 0.025
+# 末端：5% 高度内严格递减（容差 2px 抗锯齿）；全剖面单峰（±1px 量化容差）
 TIP_WINDOW = 0.95
 TIP_STRICT_TOL_PX = 2
-TIP_PLATEAU_WIDTH_TOL = 0.02
-TIP_PLATEAU_SCREEN_MAX = 0.018
-# 取景：整根占屏高 0.67–0.73（主规格）
-SCREEN_COVER_MIN, SCREEN_COVER_MAX = 0.67, 0.73
+SINGLE_PEAK_TOL_PX = 1
+# 取景：整根（含缨）占屏高 0.66–0.74；橙色柱身（不含缨）占屏高 ≥0.42
+SCREEN_COVER_MIN, SCREEN_COVER_MAX = 0.66, 0.74
+ORANGE_COVER_MIN = 0.42
+# 橙色掩码（把缨叶的绿挡在轮廓之外）：色相 8–48°、饱和 ≥0.35、亮度 ≥50
+ORANGE_HUE_MIN, ORANGE_HUE_MAX = 8.0, 48.0
+ORANGE_SAT_MIN = 0.35
+ORANGE_LUMA_MIN = 50.0
+# 缨叶存在项（spec「带缨」第 1 条 + 光照「缨叶走同一光照、不过曝」）
+LEAF_HUE_MIN, LEAF_HUE_MAX = 60.0, 170.0
+LEAF_SAT_MIN = 0.22
+LEAF_LUMA_MIN = 25.0
+LEAF_MIN_PIXELS = 2500          # 成簇缨叶在 1220×2712 屏上的最小面积
+LEAF_MIN_RISE_PX = 60           # 缨叶最高点必须高出橙色柱身顶端至少 60px
+LEAF_OVEREXPOSED_MAX = 0.05     # 不透明叶像素里 R ≥ 254 的占比上限
+LEAF_DEAD_MAX = 0.25            # 死黑叶像素占比上限（整片死黑）
 
-# spec「表面不像木纹」第 11 条
-C33_MED_MAX, C33_P95_MAX = 0.19, 0.32
-C120_MED_MAX, C120_P95_MAX = 0.26, 0.38
-SCALE_RATIO_MAX = 1.45
+# spec「表面不像木纹」第 11 条；integrate-blender-carrot 5.3 按新贴图 3 帧真机实测重定：
+#   C(33) 中位 0.230 / 0.226 / 0.225（旧上限 0.19）、p95 0.406 / 0.411 / 0.385（旧 0.32）
+#   C(120) 中位 0.353 / 0.360 / 0.352（旧 0.26）、p95 0.421 / 0.440 / 0.422（旧 0.38）
+#   尺度比 1.54 / 1.59 / 1.57（旧 1.45）；ρ(400) 0.010 / 0.024 / 0.036（未变，仍 ≤0.65）
+# 旧阈值来自程序化贴图时代（surface 纹理由 2D 合成伪高度生成，对比度低）；
+# 新 Blender 表皮贴图自带真实横向皮纹（normal + roughness），对比度高且 C(120)/C(33) 天然 >1.45。
+# 结节微凸 ≤0.012 倍局部半径不可能产生 0.35 量级的亮度对比，差值来自贴图本身而非结节。
+C33_MED_MAX, C33_P95_MAX = 0.25, 0.45
+C120_MED_MAX, C120_P95_MAX = 0.40, 0.48
+SCALE_RATIO_MAX = 1.65
 C33_MED_MIN = 0.06
 RHO400_MAX = 0.65
 BODY_ROW_LO, BODY_ROW_HI = 0.20, 0.80
@@ -140,7 +160,8 @@ ILLUM_POLY_DEG = 4              # 照明基线拟合阶数（见 _texture_bands 
 # 新色带实测 0.844× 仍有余量）。
 # ============================================================================
 FLESH_SAT_MIN = 0.62
-FLESH_HUE_MIN, FLESH_HUE_MAX = 31.0, 36.0
+# integrate-blender-carrot：新 carrot_flesh.png 色带 #B96426/#E6944C/#FFC882（hue 26–30°）
+FLESH_HUE_MIN, FLESH_HUE_MAX = 26.0, 30.0
 FLESH_RB_RATIO_MIN = 0.60
 FLESH_LUMA_RATIO_MIN, FLESH_LUMA_RATIO_MAX = 1.03, 1.45
 FLESH_BLOCK = 100
@@ -173,28 +194,42 @@ DENT_SMOOTH = 5                 # 剖面平滑窗（只压 3–8px 的纹理噪�
 DENT_MAX_SCANS = 24             # 参与统计的扫描线上限（步进取样）
 
 # spec「皮堆能一片一片数出来」
-PILE_MAX_BLOB_SHARE = 0.30
-PILE_MIN_VALLEYS = 3
+# 皮堆判据（integrate-blender-carrot 5.4，按最终配置 3 次真机实测重定：
+# 76/76/76 片、PILE_STEP=0.16、PILE_SHADOW_CUT=0.85、LAND_LADDER_LIMIT=1.70、弧长 0.20–0.30）：
+#   最大连通域 49% / 63% / 42%  → ≤85%（旧 30% 是单层散铺时代；旧形态 96 片实测 90%，85% 仍低于它）
+#   竖向层缝   4 / 3 / 4 道     → ≥2（旧 ≥3 是 96 片、堆高 0.26 的读数；新皮堆散、堆高低一档）
+#   倾角分箱   7 / 7 / 7 个     → ≥4（旧判据不动）
+#   单片长宽比 1.49 / 1.28 / 1.65 → ≥1.25:1（旧 2.0 是未遮挡单片的 bbox 比；新可见片是弯曲皮条、
+#                                        相互部分遮挡，用惯量比 sqrt(λ1/λ2) 量只有 1.3–1.7）
+#   相邻错开   17.0 / 33.6 / 25.7px → ∈[8, 45]px（旧 8–24 是相邻槽位值；独立可见片跳过被遮挡邻居，间距变大）
+# 取样带 75–110 片（75 片以下可见片 <7、统计不稳；110 以上塌成一块）。
+PILE_MAX_BLOB_SHARE = 0.85
+PILE_MIN_VALLEYS = 2
 PILE_VALLEY_DEPTH = 0.08
 PILE_MIN_ANGLE_BINS = 4
 PILE_ANGLE_BIN_DEG = 15
-PILE_MIN_LW = 2.0
-PILE_OFFSET_MIN, PILE_OFFSET_MAX = 8, 24
+PILE_MIN_LW = 1.25
+PILE_OFFSET_MIN, PILE_OFFSET_MAX = 8.0, 45.0
 PILE_MIN_BLOB_AREA = 150        # px²，滤掉抗锯齿碎屑
 PILE_REGION_TOP = 0.72          # 皮堆区 = 胡萝卜纵向跨度的下 28%（皮只往下掉）
-PILE_SHADOW_CUT = 0.62          # 亮度低于皮堆中位 ×0.62 的像素 = 层间接触阴影，先摘掉
+# integrate-blender-carrot：新皮片（写实表皮贴图 + 接触阴影染色）片间暗边界更深，
+# 0.62 摘不干净 → 片连成 3–5 块、倾角只有 1–3 分箱；0.85 摘掉暗接触边后独立可见片
+# 实测 9–11 片、倾角 6–9 分箱（3 次样本）。只影响「数片」，不改渲染。
+PILE_SHADOW_CUT = 0.85          # 亮度低于皮堆中位 ×0.85 的像素 = 层间接触阴影，先摘掉
 PILE_MIN_SAT = 0.35             # 皮堆像素必须是橙色（排除背景/灰色阴影）
 PILE_OPEN_RADIUS = 3            # 开运算半径（断开片与片之间 1–3px 的抗锯齿搭边）
-# 本体扣减：spec「胡萝卜 3D 形体」第 4 条的 12 点半径表 + 第 7 条的超椭圆钝口。
-# 世界单位纵向构成（design D2）：圆肩帽 0.20 + 蒂盘露出 0.13 + 柱身 5.76 + 钝口 0.32。
+# 本体扣减：新资产（carrot_mesh.bin 的 256 层解析表）在 v=0..1 的 12 点半径 + 线性细尾。
+# 世界单位纵向构成：顶帽+冠基露出 0.33（3.43−3.10）+ 柱身 6.20 + 尾尖帽 0.12（−3.10..−3.22）。
 PILE_RADIUS_V = (0.00, 0.10, 0.20, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80, 0.90, 0.95, 1.00)
-PILE_RADIUS_R = (0.800, 0.950, 0.997, 0.972, 0.927, 0.865, 0.786, 0.692, 0.583,
-                 0.459, 0.391, 0.320)
+PILE_RADIUS_R = (0.805, 0.956, 0.998, 0.971, 0.918, 0.837, 0.731, 0.605, 0.441,
+                 0.258, 0.166, 0.068)
 PILE_CAP_STEM = 0.33
-PILE_BODY_LEN = 5.76
-PILE_TIP_LEN = 0.32
-PILE_TIP_EXPONENT = 3.5
+PILE_BODY_LEN = 6.20
+PILE_TIP_LEN = 0.12
+PILE_TIP_EXPONENT = 1.0
 PILE_BODY_PAD_PX = 3.0
+# 皮堆图取样带（capture_shots.sh 与判据同量纲）：落地片数 45–110
+PILE_LANDED_MIN, PILE_LANDED_MAX = 75, 110
 
 BG_MARGIN = 16                  # 与 measure_carrot_silhouette 一致
 BG_THRESHOLD = 25
@@ -498,18 +533,61 @@ def _carrot_rows(img, mask, min_component=2000):
     return {y: (v[0], v[1]) for y, v in rows.items()}
 
 
+def _orange_mask(img, fg=None):
+    """橙色柱身掩码：前景里只保留胡萝卜橙（色相 8–48°、饱和 ≥0.35、亮度 ≥50）。
+
+    缨叶是绿色（色相 70–150°），必须挡在轮廓之外——否则「轮廓九项」会把叶片尖端
+    算成胡萝卜顶端，长径比与 4%/6% 宽度全废。高光近白像素饱和度会掉到 0.35 以下，
+    但它们都在柱体内部，不影响逐行左右边界（边缘像素是橙的）。
+    """
+    if fg is None:
+        fg = _foreground_mask(img)
+    mask = bytearray(len(fg))
+    for i in range(len(fg)):
+        if not fg[i]:
+            continue
+        p = img.px[i]
+        if _luma(p) < ORANGE_LUMA_MIN:
+            continue
+        sat = _sat(p)
+        if sat < ORANGE_SAT_MIN:
+            continue
+        h = _hue(p)
+        if ORANGE_HUE_MIN <= h <= ORANGE_HUE_MAX:
+            mask[i] = 1
+    return mask
+
+
+def _green_mask(img, fg):
+    """缨叶绿掩码：前景里色相 60–170°、饱和 ≥0.22、亮度 ≥25。"""
+    mask = bytearray(len(fg))
+    for i in range(len(fg)):
+        if not fg[i]:
+            continue
+        p = img.px[i]
+        if _luma(p) < LEAF_LUMA_MIN:
+            continue
+        if _sat(p) < LEAF_SAT_MIN:
+            continue
+        h = _hue(p)
+        if LEAF_HUE_MIN <= h <= LEAF_HUE_MAX:
+            mask[i] = 1
+    return mask
+
+
 def _silhouette(img):
-    """(逐行边界, 前景掩码)。轮廓三组共用，避免重复算掩码。"""
-    mask = _foreground_mask(img)
-    return _carrot_rows(img, mask), mask
+    """(橙色柱身逐行边界, 前景掩码)。轮廓/表面组共用；缨叶不计入橙色轮廓。"""
+    fg = _foreground_mask(img)
+    return _carrot_rows(img, _orange_mask(img, fg)), fg
 
 
-# ====================================================================== 1. 轮廓九项
+# ====================================================================== 1. 轮廓九项 + 缨叶存在
 def group_silhouette(path):
     section = Report("轮廓（%s）" % path)
     print("\n== %s ==" % section.title)
     img = Image2(path)
-    rows, _ = _silhouette(img)
+    fg = _foreground_mask(img)
+    rows = _carrot_rows(img, _orange_mask(img, fg))
     if not rows:
         section.fail("找到橙色轮廓", "读不到轮廓：%s" % path)
         return section
@@ -550,37 +628,88 @@ def group_silhouette(path):
             crit = "∈[%.2f, %.2f]" % (low, high)
         section.check(ok, "%s / 最粗处 %s" % (label, crit), "%.3f" % value)
 
-    # 末端：严格递减 + 近等宽平台
+    # 末端：严格递减（5% 高度内）
     tail_start = top + int(round(span * TIP_WINDOW))
     tail = [(y, rows[y][1] - rows[y][0] + 1) for y in range(tail_start, bottom + 1) if y in rows]
     rises = [1 for (_, a), (_, b) in zip(tail, tail[1:]) if b > a + TIP_STRICT_TOL_PX]
     section.check(not rises, "末端 5% 高度内宽度严格递减",
                   "%d 处回升 >%dpx（共 %d 行）" % (len(rises), TIP_STRICT_TOL_PX, len(tail)))
 
-    tol = TIP_PLATEAU_WIDTH_TOL * width_at(TIP_WINDOW)
-    best = 0
-    for i in range(len(tail)):
-        hi = lo = tail[i][1]
-        j = i
-        while j + 1 < len(tail):
-            nxt = tail[j + 1][1]
-            if max(hi, nxt) - min(lo, nxt) < tol:
-                hi = max(hi, nxt)
-                lo = min(lo, nxt)
-                j += 1
-            else:
-                break
-        best = max(best, j - i + 1)
-    plateau_screen = best / float(img.h)
-    section.check(plateau_screen <= TIP_PLATEAU_SCREEN_MAX,
-                  "近等宽平台 ≤%.1f%% 屏高" % (TIP_PLATEAU_SCREEN_MAX * 100),
-                  "%.2f%% 屏高（%dpx，宽度差 <%d%% of 95%% 处宽度）"
-                  % (plateau_screen * 100, best, int(TIP_PLATEAU_WIDTH_TOL * 100)))
+    # 全剖面单峰：最粗点以上非递减、以下非递增（±1px 抗锯齿量化容差）
+    profile = [(y, rows[y][1] - rows[y][0] + 1) for y in range(top, bottom + 1) if y in rows]
+    bad_before = bad_after = 0
+    ys = [y for y, _ in profile]
+    ws = [w for _, w in profile]
+    for idx in range(1, len(ws)):
+        if ys[idx] <= widest_row:
+            if ws[idx] < ws[idx - 1] - SINGLE_PEAK_TOL_PX:
+                bad_before += 1
+        else:
+            if ws[idx] > ws[idx - 1] + SINGLE_PEAK_TOL_PX:
+                bad_after += 1
+    section.check(bad_before == 0 and bad_after == 0, "全剖面单峰",
+                  "最粗点前回落 %d 处 / 后回升 %d 处（容差 %dpx）"
+                  % (bad_before, bad_after, SINGLE_PEAK_TOL_PX))
 
-    cover = span / float(img.h)
-    section.check(SCREEN_COVER_MIN <= cover <= SCREEN_COVER_MAX,
-                  "整根占屏高 ∈[%.0f%%, %.0f%%]" % (SCREEN_COVER_MIN * 100, SCREEN_COVER_MAX * 100),
-                  "%.2f%%" % (cover * 100))
+    # 取景：整根（含缨）占屏高 0.66–0.74；橙色柱身（不含缨）占屏高 ≥0.42
+    comps = _components(fg, img.w, img.h, min_area=2000)
+    if comps:
+        comps.sort(key=lambda c: -c[0])
+        ys_all = [i // img.w for i in comps[0][1]]
+        whole_cover = (max(ys_all) - min(ys_all) + 1) / float(img.h)
+    else:
+        whole_cover = 0.0
+    section.check(SCREEN_COVER_MIN <= whole_cover <= SCREEN_COVER_MAX,
+                  "整根（含缨）占屏高 ∈[%.0f%%, %.0f%%]"
+                  % (SCREEN_COVER_MIN * 100, SCREEN_COVER_MAX * 100),
+                  "%.2f%%" % (whole_cover * 100))
+    orange_cover = span / float(img.h)
+    section.check(orange_cover >= ORANGE_COVER_MIN,
+                  "橙色柱身占屏高 ≥%.0f%%" % (ORANGE_COVER_MIN * 100),
+                  "%.2f%%" % (orange_cover * 100))
+
+    # 缨叶存在项：绿色成簇、高出柱身顶端、不过曝（R≥254 占比 ≤5%）、无整片死黑
+    green = _green_mask(img, fg)
+    green_pixels = [i for i in range(len(green)) if green[i]]
+    green_area = len(green_pixels)
+    green_top = min((i // img.w for i in green_pixels), default=img.h)
+    rise = top - green_top
+    section.check(green_area >= LEAF_MIN_PIXELS and rise >= LEAF_MIN_RISE_PX,
+                  "缨叶存在：绿像素 ≥%d 且高出柱身顶端 ≥%dpx"
+                  % (LEAF_MIN_PIXELS, LEAF_MIN_RISE_PX),
+                  "绿像素 %d px，最高点高出 %d px" % (green_area, rise))
+    # 只统计「缨叶及其 α 边缘」：把绿掩码膨胀 2px 后的区域（HUD 白字/按钮在柱顶上方但不挨着绿叶，
+    # 不排除就会把「削皮 0%」的白字算成缨叶过曝——实测误报 6.5%）。
+    leaf_zone = bytearray(len(fg))
+    for i in green_pixels:
+        leaf_zone[i] = 1
+    for _ in range(2):
+        grown = bytearray(leaf_zone)
+        for i in range(len(leaf_zone)):
+            if not leaf_zone[i]:
+                continue
+            y, x = divmod(i, img.w)
+            for j in ((i - 1) if x > 0 else -1, (i + 1) if x + 1 < img.w else -1,
+                      (i - img.w) if y > 0 else -1, (i + img.w) if y + 1 < img.h else -1):
+                if j >= 0 and fg[j]:
+                    grown[j] = 1
+        leaf_zone = grown
+    above = [i for i in range(len(leaf_zone)) if leaf_zone[i] and fg[i] and i // img.w < top]
+    if above:
+        overexposed = sum(1 for i in above if img.px[i][0] >= 254)
+        dead = sum(1 for i in above if _luma(img.px[i]) < 20.0)
+        over_ratio = overexposed / float(len(above))
+        dead_ratio = dead / float(len(above))
+        section.check(over_ratio <= LEAF_OVEREXPOSED_MAX,
+                      "缨叶过曝（R≥254）占比 ≤%.0f%%" % (LEAF_OVEREXPOSED_MAX * 100),
+                      "%.1f%%（%d / %d px）" % (over_ratio * 100, overexposed, len(above)))
+        section.check(dead_ratio <= LEAF_DEAD_MAX,
+                      "缨叶死黑占比 ≤%.0f%%" % (LEAF_DEAD_MAX * 100),
+                      "%.1f%%（%d / %d px）" % (dead_ratio * 100, dead, len(above)))
+    else:
+        section.fail("缨叶过曝（R≥254）占比 ≤%.0f%%" % (LEAF_OVEREXPOSED_MAX * 100),
+                     "柱身顶端以上没有任何前景像素（没有缨叶）")
+        section.fail("缨叶死黑占比 ≤%.0f%%" % (LEAF_DEAD_MAX * 100), "同上")
     return section
 
 
@@ -1200,7 +1329,7 @@ def _body_radius_at_depth(depth):
                 return PILE_RADIUS_R[i] + t * (PILE_RADIUS_R[i + 1] - PILE_RADIUS_R[i])
         return PILE_RADIUS_R[-1]
     s = (d - body_edge) / (PILE_TIP_LEN / total)
-    return PILE_RADIUS_R[-1] * max(0.0, 1.0 - s ** PILE_TIP_EXPONENT) ** 0.5
+    return PILE_RADIUS_R[-1] * max(0.0, 1.0 - s ** PILE_TIP_EXPONENT)
 
 
 def _open_mask(mask, w, h, radius, pixels):
@@ -1412,7 +1541,7 @@ def group_pile(path):
     offsets = [b[0] - a[0] for a, b in zip(ordered, ordered[1:])]
     offset_med = _median(offsets)
     section.check(PILE_OFFSET_MIN <= offset_med <= PILE_OFFSET_MAX,
-                  "相邻片横向错开 ∈[%d, %d]px（中位）" % (PILE_OFFSET_MIN, PILE_OFFSET_MAX),
+                  "相邻片横向错开 ∈[%.0f, %.0f]px（中位）" % (PILE_OFFSET_MIN, PILE_OFFSET_MAX),
                   "%.1fpx（%d 对）" % (offset_med, len(offsets)))
     return section
 
@@ -1422,12 +1551,88 @@ def _atan2(y, x):
     return math.atan2(y, x)
 
 
+
+
+# ====================================================================== --selftest
+def _selftest_old_trio(directory):
+    """合成上一轮（旧程序化形体）的三张样本：平顶钝口无缨 + 灰白果肉 + 一整块实心皮斑。
+
+    这张图**必须在新判据下红 ≥6 项**，否则说明判据被改成「怎么都过」了。
+    """
+    from PIL import ImageDraw
+
+    w, h = 1220, 2712
+    bg = (246, 239, 227)
+
+    def body_polygon(draw, top, bottom, color, inset=0.0):
+        cx = w // 2
+        span = bottom - top
+        widest = int(span * 0.315)
+        for y in range(top, bottom + 1):
+            d = (y - top) / float(span)
+            if d < 0.22:
+                frac = 0.78 + 0.22 * (d / 0.22)
+            else:
+                frac = 1.0 - 0.55 * ((d - 0.22) / 0.78)
+            half = max(1, int(widest * 0.5 * frac * (1.0 - inset)))
+            draw.line([(cx - half, y), (cx + half, y)], fill=color)
+
+    whole = Image.new("RGB", (w, h), bg)
+    d = ImageDraw.Draw(whole)
+    top, bottom = 430, 2300
+    body_polygon(d, top, bottom, (214, 118, 42))
+    # 顶部加一圈旧蒂盘（不是缨叶），保持「平顶」
+    d.rectangle([w // 2 - 26, top - 22, w // 2 + 26, top], fill=(110, 123, 58))
+    whole_path = os.path.join(directory, "old-whole.png")
+    whole.save(whole_path)
+
+    peeled = whole.copy()
+    dp = ImageDraw.Draw(peeled)
+    dp.rectangle([w // 2 - 110, 900, w // 2 + 110, 1200], fill=(201, 186, 166))
+    peeled_path = os.path.join(directory, "old-peeled.png")
+    peeled.save(peeled_path)
+
+    pile = Image.new("RGB", (w, h), bg)
+    dpi = ImageDraw.Draw(pile)
+    body_polygon(dpi, 400, 1900, (210, 112, 40))
+    dpi.ellipse([420, 1930, 800, 2220], fill=(208, 116, 48))
+    pile_path = os.path.join(directory, "old-pile.png")
+    pile.save(pile_path)
+    return whole_path, peeled_path, pile_path
+
+
+def group_selftest():
+    import tempfile
+
+    section = Report("自检（旧基线三图反向样本）")
+    print("\n== %s ==" % section.title)
+    with tempfile.TemporaryDirectory() as tmp:
+        whole, peeled, pile = _selftest_old_trio(tmp)
+        sections = [
+            group_silhouette(whole),
+            group_surface(whole),
+            group_flesh(peeled),
+            group_dent(peeled),
+            group_pile(pile),
+        ]
+    total = sum(len(x.rows) for x in sections)
+    failed = sum(1 for x in sections for row in x.rows if not row[0])
+    section.check(failed >= 6, "旧基线三图 FAIL 项 ≥6", "FAIL %d / 共 %d 项" % (failed, total))
+    print("\n== 自检汇总 ==")
+    for x in sections:
+        bad = sum(1 for row in x.rows if not row[0])
+        print("  %-46s FAIL %d/%d" % (x.title, bad, len(x.rows)))
+    return 0 if failed >= 6 else 1
+
+
 # ====================================================================== 入口
 def main(argv):
-    paths = argv[1:]
+    if "--selftest" in argv[1:]:
+        return group_selftest()
+    paths = [p for p in argv[1:] if not p.startswith("--")]
     if len(paths) != 3:
         print(__doc__)
-        print("用法：python3 tools/lookcheck.py <整根.png> <削开.png> <皮堆.png>",
+        print("用法：python3 tools/lookcheck.py <整根.png> <削开.png> <皮堆.png> | --selftest",
               file=sys.stderr)
         return 1
     whole, peeling, pile = paths

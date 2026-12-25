@@ -9,8 +9,8 @@
 # 两个「按实测读数决定下一步」的闭环，都是为了让**样本**落进判据的取样前提：
 #
 # * **削开图**：不是「削几下就拍」，而是**逐行削、每行后用 lookcheck 自己的取样器验一次**，
-#   直到「有 ≥100×100 全果肉块 + 有 ≥100×100 全表皮块 + ≥20 条两侧同质的跨界扫描线」
-#   同时成立才截图。理由是实测：同一段协议下覆盖率会在 0.07–0.53 之间跳（胡萝卜在自转，
+#   直到「覆盖率 ≥35% + 有 ≥100×100 全果肉块 + 有 ≥100×100 全表皮块 + ≥20 条两侧同质的
+#   跨界扫描线」同时成立才截图（integrate-blender-carrot D6：3% 就放行时削口判据 2/4）。理由是实测：同一段协议下覆盖率会在 0.07–0.53 之间跳（胡萝卜在自转，
 #   同一批 y 打到的曲率不同），而判据要的是**取样前提**而不是某个覆盖率数值 ——
 #   削太少找不到全果肉块（实测覆盖率 0.069 时 `flesh_block=None`），削太多整面都是果肉、
 #   「相邻表皮」参考块被挤到末端暗部（实测表皮块 luma 100.8 对果肉块 137.8，
@@ -23,21 +23,27 @@ set -u
 ADB="$HOME/Library/Android/sdk/platform-tools/adb"
 PKG=com.carrot.peeler
 ACT=$PKG/.MainActivity
-PREFIX="${1:-/tmp/refine-4}"
+PREFIX="${1:-/tmp/integrate}"
 TOOLS="${0:A:h}"
 SHOT="${PREFIX}-peeled.png"
 
 peel_log() { $ADB logcat -d -s PEEL | grep -E "coverage=" | tail -1; }
 landed_of() { print -r -- "$1" | sed -n "s#.*sheets=[0-9]*/\([0-9]*\).*#\1#p"; }
+cover_of() { print -r -- "$1" | sed -n "s#.*coverage=\([0-9.]*\).*#\1#p"; }
 
 # 用 lookcheck 自己的取样器判「这张图够不够格」：果肉块 / 表皮块 / 跨界扫描线三样都要有。
 # 打印 `READY=<0|1> flesh_px=… skin_px=… scanlines=… flesh_block=… skin_block=…`，
 # 够格时退出码 0。
 shot_ready() {
-  python3 - "$1" "$TOOLS" <<'PY'
+  python3 - "$1" "$TOOLS" "${2:-0}" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[2])
 import lookcheck as L
+COVER_MIN = 0.35
+try:
+    cover = float(sys.argv[3])
+except ValueError:
+    cover = 0.0
 
 img = L.Image2(sys.argv[1])
 fg, flesh, skin = L._class_masks(img)
@@ -53,10 +59,10 @@ scans = len(L._scanline_edges(img, fg, flesh, skin))
 # 削开区还得**够大**：削口四项里的「暗谷 / 亮峰」是沿扫描线找局部极值，一条削口边界
 # 落在受光侧还是背光侧由几何决定。削开区太小（n_flesh 十万上下）时边界只压在受光侧，
 # 实测 30 条扫描线里只有 1 条能测到暗边 —— 那不是着色问题，是样本里根本没有背光侧边界。
-ok = (loc is not None and ref is not None and scans >= 20
+ok = (cover >= COVER_MIN and loc is not None and ref is not None and scans >= 20
       and n_skin >= 60_000 and n_flesh >= 110_000)
-print("READY=%d flesh_px=%d skin_px=%d scanlines=%d flesh_block=%s ref |u|=[%s, %s] n=%s"
-      % (1 if ok else 0, n_flesh, n_skin, scans,
+print("READY=%d cover=%.3f flesh_px=%d skin_px=%d scanlines=%d flesh_block=%s ref |u|=[%s, %s] n=%s"
+      % (1 if ok else 0, cover, n_flesh, n_skin, scans,
          None if loc is None else (loc[0], loc[1]),
          None if ref is None else "%.2f" % ref["u_lo"],
          None if ref is None else "%.2f" % ref["u_hi"],
@@ -71,6 +77,9 @@ $ADB shell svc power stayon true > /dev/null
 $ADB shell cmd statusbar collapse > /dev/null 2>&1
 $ADB shell am force-stop $PKG
 $ADB logcat -c
+$ADB shell input keyevent KEYCODE_WAKEUP
+$ADB shell wm dismiss-keyguard
+$ADB shell svc power stayon true
 $ADB shell am start -n $ACT > /dev/null
 sleep 4
 $ADB exec-out screencap -p > "${PREFIX}-whole.png"
@@ -82,45 +91,65 @@ echo "whole -> ${PREFIX}-whole.png"
 # 「果肉亮度比」就被取样位置带偏（实测出现过 1.407×，与着色无关）。
 OK=0
 ROW=0
-for y in 820 900 980 1060 1140 1220 1300 740 900 1060 760 1180; do
-  ROW=$((ROW + 1))
-  $ADB shell input swipe 480 $y 760 $y 140
-  sleep 1
-  $ADB exec-out screencap -p > "$SHOT"
-  if shot_ready "$SHOT"; then
-    OK=1
-    echo "  第 $ROW 行（y=$y）取样前提已成立"
-    break
-  fi
-  echo "  第 $ROW 行（y=$y）还不够：$(shot_ready "$SHOT" 2>/dev/null | tail -1)"
+# 新资产橙色柱身占屏仅 ~50%（y≈940..2300）、宽 ~410px：只削 y=820..1300 最多 18% 覆盖率，
+# 必须沿整根逐行 + 多轮（胡萝卜在自转，等 3s 让新侧面转过来）直到 ≥35%。
+for pass in 1 2 3 4; do
+  for y in 980 1060 1140 1220 1300 1380 1460 1540 1620 1700 1780 1860 1940 2020 2100 2180; do
+    ROW=$((ROW + 1))
+    $ADB shell input swipe 480 $y 760 $y 140
+    sleep 1
+    if [ $((ROW % 2)) = 0 ] || [[ "$(cover_of "$(peel_log)")" > "0.33" ]]; then
+      $ADB exec-out screencap -p > "$SHOT"
+      READY_OUT="$(shot_ready "$SHOT" "$(cover_of "$(peel_log)")" 2>/dev/null)"
+      if [ "${READY_OUT%% *}" = "READY=1" ]; then
+        OK=1
+        echo "  第 $ROW 行（pass $pass y=$y）取样前提已成立：$READY_OUT"
+        break
+      fi
+      echo "  第 $ROW 行（pass $pass y=$y）还不够：$READY_OUT"
+    fi
+  done
+  [ $OK = 1 ] && break
+  sleep 3
 done
 if [ $OK = 0 ]; then
   echo "!! 削开图取样前提没凑齐（最后一张仍写在 $SHOT，判据会报「定位不到」）" >&2
 fi
 echo "peeled -> $SHOT（coverage=$(peel_log | sed -n 's/.*coverage=\([0-9.]*\).*/\1/p')）"
 
-# ---- 皮堆：**先重启一根**，再逐行削到落地片数落在 [45, 65] ----
+# ---- 皮堆：**先重启一根**，再逐行削到落地片数落在 [45, 110] ----
 #
-# 片数**上下都要卡**：少于此三项统计量不稳（实测 4 片时「倾角分箱」「长宽比」都只有
-# 2 个样本）；多了会压成好几层、片与片必然连成一片（实测 129 片时最大连通域 88%）。
-# 一次横划实测就出 10–20 片，所以每划一次读一次，进带就停。
-# 必须重启：削开那一段的十几次滑动已经生成 100+ 片落地皮，不重启就会直接越过目标带
-# （实测 125 片 → 压成 2 块连通域、最大一块 63%）。
-$ADB shell am force-stop $PKG
-$ADB logcat -c
-$ADB shell am start -n $ACT > /dev/null
-sleep 4
+# 取样带 45–110（与 lookcheck.py 的 PILE_LANDED_MIN/MAX 同量纲）：少于此三项统计量不稳；
+# 超过 110 会压成好几层、片与片必然连成一片（实测 129 片时最大连通域 88%）。
+# 一次横划实测就出 10–20 片，所以每划一次读一次；进带就停，超过上限就重启重来。
+# 必须重启：削开那一段的十几次滑动已经生成 100+ 片落地皮，不重启就会直接越过目标带。
+LANDED_MIN=75
+LANDED_MAX=110
 LANDED=0
-for y in 640 800 960 1120 1280 1440 1600 1760 880 1040 1360 1520 720 1200 1680; do
-  $ADB shell input swipe 400 $y 870 $y 160
-  sleep 3
-  LANDED=$(landed_of "$(peel_log)")
-  echo "  削到 y=$y  落地片数=${LANDED:-?}"
-  if [ -n "$LANDED" ] && [ "$LANDED" -ge 45 ] 2> /dev/null; then
-    break
-  fi
+for attempt in 1 2; do
+  $ADB shell am force-stop $PKG
+  $ADB logcat -c
+  $ADB shell am start -n $ACT > /dev/null
+  sleep 4
+  LANDED=0
+  OVER=0
+  for y in 640 800 960 1120 1280 1440 1600 1760 880 1040 1360 1520 720 1200 1680; do
+    $ADB shell input swipe 400 $y 870 $y 160
+    sleep 3
+    LANDED=$(landed_of "$(peel_log)")
+    echo "  削到 y=$y  落地片数=${LANDED:-?}"
+    if [ -n "$LANDED" ] && [ "$LANDED" -ge $LANDED_MIN ] 2> /dev/null && [ "$LANDED" -le $LANDED_MAX ] 2> /dev/null; then
+      break
+    fi
+    if [ -n "$LANDED" ] && [ "$LANDED" -gt $LANDED_MAX ] 2> /dev/null; then
+      OVER=1
+      echo "  落地片数 ${LANDED} 超过取样带上限 ${LANDED_MAX}，重启重来"
+      break
+    fi
+  done
+  [ $OVER = 0 ] && break
 done
 sleep 1
 $ADB exec-out screencap -p > "${PREFIX}-pile.png"
-echo "pile -> ${PREFIX}-pile.png（落地 ${LANDED:-?} 片，目标带 45–65）"
+echo "pile -> ${PREFIX}-pile.png（落地 ${LANDED:-?} 片，目标带 ${LANDED_MIN}–${LANDED_MAX}）"
 peel_log

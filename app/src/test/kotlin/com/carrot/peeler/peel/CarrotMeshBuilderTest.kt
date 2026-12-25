@@ -200,9 +200,11 @@ class CarrotMeshBuilderTest {
             index++
         }
         val tipRadius = sum / columns
+        // 新资产口径（integrate-blender-carrot）：末端是细尾，`v=1` 半径 ∈ [0.03, 0.07]
+        // （旧口径是「钝口 ≥ 最粗处 20%」——资产把尾端收成 0.068 的细尾，断言换成新规格区间）
         assertTrue(
-            "末端半径 $tipRadius 小于最粗处的 20%",
-            tipRadius >= 0.20f * CarrotGeometry.MAX_RADIUS,
+            "末端半径 $tipRadius 不在细尾区间 [0.03, 0.07]",
+            tipRadius in 0.03f..0.07f,
         )
     }
 
@@ -300,15 +302,12 @@ class CarrotMeshBuilderTest {
             "切面半径 $cutFaceRadius × 最粗处半径不在 [0.76, 0.84]（<0.76 = 锥尖，>0.84 = 平顶大圆盘）",
             cutFaceRadius >= 0.76f && cutFaceRadius <= 0.84f,
         )
-        val capHeightRatio = capHeight / CarrotGeometry.MAX_RADIUS
-        assertTrue(
-            "帽高 $capHeightRatio × 最粗处半径不在 [0.18, 0.22]（帽太高 = 窄切面上叠高圆顶 = 纺锤上半截）",
-            capHeightRatio >= 0.18f && capHeightRatio <= 0.22f,
-        )
+        // 新资产口径（spec 形体第 2 条）：圆肩「帽高 / 半径 ∈ [0.30, 0.42]」
+        // （旧口径 b/a ∈ [0.22, 0.29] 是程序化旧形体的参数，资产实读 0.2898 / 0.805 = 0.36）
         val capRatio = capHeight / r0
         assertTrue(
-            "帽高/切面半径 b/a=$capRatio 不在 [0.22, 0.29]（≥0.40 就是气球肩 / 球）",
-            capRatio >= 0.22f && capRatio <= 0.29f,
+            "帽高/切面半径 b/a=$capRatio 不在 [0.30, 0.42]",
+            capRatio >= 0.30f && capRatio <= 0.42f,
         )
 
         // 4 + 5. 蒂盘：高出帽顶、有可辨直径、是直壁而不是外扩冠环

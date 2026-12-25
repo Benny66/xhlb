@@ -541,10 +541,13 @@ class CarrotCamera(
         const val HEIGHT_ITERATIONS = 4
 
         /** 本体包围球半径（最粗处 1.0 + 表面凹凸余量 + C 形弯曲余量，再叠加纵向半高）。 */
-        val BOUNDING_RADIUS: Float = sqrt(
-            (CarrotGeometry.MAX_RADIUS * 1.05f) * (CarrotGeometry.MAX_RADIUS * 1.05f) +
-                CarrotGeometry.halfExtentY * CarrotGeometry.halfExtentY,
-        ) + 0.2f
+        // getter 而不是静态 val：静态初始化会在 CarrotGlView 安装解析表之前触发 halfExtentY 的读表，
+        // 真机冷启动直接崩（CarrotCamera.<clinit> → CarrotGeometry.mesh → 找不到 bin）。
+        val BOUNDING_RADIUS: Float
+            get() = sqrt(
+                (CarrotGeometry.MAX_RADIUS * 1.05f) * (CarrotGeometry.MAX_RADIUS * 1.05f) +
+                    CarrotGeometry.halfExtentY * CarrotGeometry.halfExtentY,
+            ) + 0.2f
 
         /** `|dir.y|` 低于该值时走「固定高度 2D 圆交点」的退化分支。 */
         const val TINY_DIR_Y = 1e-3f
